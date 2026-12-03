@@ -15,6 +15,18 @@
 >
 > **🤖 把链接丢给 AI 智能体？** 仓库根目录有 **[AGENTS.md](AGENTS.md)**：AI 读到它就会按「探测 → 开 SSH → 部署 → 验收」五阶段自己跑，不用你再解释。人类只需要提供两样东西：路由器后台能登录、自己电脑上的一把 SSH 公钥。
 
+> **📋 一句话让 AI 开始干活**（复制下面这段，把 IP 换成你的路由器地址，丢给 Claude Code / Codex / Cursor / DeepSeek Harness 任意一个）：
+>
+> ```text
+> 帮我在小米路由器 192.168.31.1 上部署：
+> https://github.com/kelvinhedell-afk/be7000-console
+>
+> 先读仓库根的 AGENTS.md，按里面的五个阶段执行。
+> 需要我配合的地方（登录路由器后台、复制公钥、确认重启）停下来告诉我，不要自己乱猜。
+> ```
+>
+> 它会自己探测设备、判断要不要先开 SSH、跑 `install.sh`、用 `selftest.sh` 验收，最后给你一份「装了什么 / 怎么用 / 怎么退」的说明。
+
 ![概览](docs/screenshots/01-overview.png)
 
 ---
