@@ -13,7 +13,7 @@
 | U 盘 | 已挂载，建议 ≥ 8 GB | `ls /mnt/usb-*` |
 | Shell | 能进 shell（SSH 或 ttyd） | `ssh root@<ip>` |
 
-没有 SSH？先在路由器后台开 SSH（部分固件需要 `nvram set ssh_en=1`，或用本项目 `--with-ssh-persist` 之便）。
+没有 SSH？**先看 [SSH.md](SSH.md)**：里面有两条实测走通的路径（官方开关 / 容器逃逸）、持久化与回滚。拿到 shell 后再回来。
 
 ## 1 install.sh 做了什么
 
