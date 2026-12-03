@@ -138,7 +138,7 @@ sed -i 's/channel=.*/channel="debug"/g' /etc/init.d/dropbear
 
 只有两步，**不需要往路由器上传任何文件**：
 
-1. 用记事本 / VS Code 打开仓库里的 [`device/extra/ssh-escape.sh`](../device/extra/ssh-escape.sh)，把第 15 行
+1. 用记事本 / VS Code 打开仓库里的 [`device/extra/ssh-escape.sh`](../device/extra/ssh-escape.sh)，把第 16 行
 
    ```sh
    PUBKEY="ssh-rsa AAAAB3NzaC1yc2E_REPLACE_ME your@your-pc"
@@ -149,6 +149,8 @@ sed -i 's/channel=.*/channel="debug"/g' /etc/init.d/dropbear
 2. 全选 → 复制 → 粘进 SimpleDocker 的**容器终端** → 回车。
 
 脚本自己会拒绝没有替换公钥的运行（会提示 `请先把本文件里的 PUBKEY 换成你自己的公钥`），所以不怕贴错版本。
+
+> 想先确认脚本到底会做什么、又不想真的执行？在这段脚本第一行前面加 `BE7000_DRYRUN=1 ` 再粘进容器终端，它只会生成 payload 并把内容打印出来，不挂 cgroup、不触发。
 
 脚本做四件事（每一步都会打日志，方便你核对）：
 
