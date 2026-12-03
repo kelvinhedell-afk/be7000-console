@@ -1,18 +1,13 @@
 <script setup>
 import { ref, computed, onMounted, onActivated } from 'vue'
 
+import { CGI_BASE as CGI, cgiFetch, cgiJson, cgiToken, withToken } from '../../cgi'
+
 const HOST = location.hostname
-const CGI = 'http://' + HOST + ':9002/cgi-bin'
-const token = () => localStorage.getItem('sd_token') || ''
+const token = cgiToken
 
 async function call(path, opts) {
-  const r = await fetch(CGI + path, {
-    ...(opts || {}),
-    headers: { Authorization: token(), ...((opts && opts.headers) || {}) },
-    cache: 'no-store'
-  })
-  if (!r.ok) throw new Error('HTTP ' + r.status)
-  return r.json()
+  return await cgiJson(path, opts || {})
 }
 
 const latest = ref(null)
@@ -142,9 +137,8 @@ async function rehearse(set) {
   rehearseLines.value = []
   rehearseState.value = ''
   try {
-    const url = CGI + '/backup?action=rehearse' + (set ? '&set=' + encodeURIComponent(set) : '')
-    const r = await fetch(url, { method: 'POST', headers: { Authorization: token() }, cache: 'no-store' })
-    const d = await r.json()
+    const url = '/backup?action=rehearse' + (set ? '&set=' + encodeURIComponent(set) : '')
+    const d = await cgiJson(url, { method: 'POST' })
     if (!d || d.ok === false) { error.value = (d && d.msg) || '恢复预演失败'; return }
     rehearseState.value = d.result || 'fail'
     rehearseLines.value = d.lines || []
@@ -160,9 +154,7 @@ async function download(set) {
   dlBusy.value = set
   error.value = ''
   try {
-    const r = await fetch(CGI + '/backup?action=download&set=' + encodeURIComponent(set), {
-      headers: { Authorization: token() }, cache: 'no-store'
-    })
+    const r = await cgiFetch('/backup?action=download&set=' + encodeURIComponent(set))
     if (!r.ok) { error.value = '下载失败 HTTP ' + r.status; return }
     const blob = await r.blob()
     const name = set === 'all' ? 'be7000-backups-all.tar.gz' : (set === 'latest' ? 'be7000-latest.tar.gz' : set + '.tar.gz')
@@ -195,8 +187,7 @@ async function importPack() {
   try {
     let q = '/backup?action=import&src=' + encodeURIComponent(u)
     if (impUser.value.trim()) q += '&usr=' + encodeURIComponent(impUser.value.trim()) + '&pwd=' + encodeURIComponent(impPass.value)
-    const r = await fetch(CGI + q,
-      { headers: { Authorization: token() }, cache: 'no-store' })
+    const r = await cgiFetch(q)
     const d = await r.json()
     if (!d || !d.ok) throw new Error((d && d.msg) || ('导入失败 HTTP ' + r.status))
     upResult.value = d
@@ -244,7 +235,8 @@ function startUpload(file) {
   applyDone.value = false
   const xhr = new XMLHttpRequest()
   xhr.open('POST', CGI + '/backup?action=upload&name=' + encodeURIComponent(file.name) + '&tk=' + encodeURIComponent(token()))
-  xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+  // octet-stream 会触发 CORS 预检（uhttpd 预检后会毒化连接），改用安全列表头
+  xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded')
   xhr.upload.onprogress = (e) => {
     if (e.lengthComputable) {
       upLoaded.value = e.loaded
@@ -280,9 +272,7 @@ async function applySet(set) {
   applyDone.value = false
   upError.value = ''
   try {
-    const r = await fetch(CGI + '/backup?action=apply&set=' + encodeURIComponent(set) + '&confirm=RESTORE',
-      { method: 'POST', headers: { Authorization: token() }, cache: 'no-store' })
-    const d = await r.json()
+    const d = await cgiJson('/backup?action=apply&set=' + encodeURIComponent(set) + '&confirm=RESTORE', { method: 'POST' })
     if (!d || !d.ok) throw new Error((d && d.msg) || '启动恢复失败')
     for (let i = 0; i < 60; i++) {
       await new Promise(x => setTimeout(x, 1500))
@@ -723,7 +713,7 @@ onActivated(loadAll)
         <div class="text-[11px] text-faint">或者让路由器自己去下载（包已在 NAS / 电脑共享 / 手机上，能 HTTP 访问时用）：</div>
         <div class="flex flex-wrap items-center gap-2">
           <input v-model="impUrl" class="input h-8 flex-1 min-w-[260px] font-mono text-[11px]"
-                 placeholder="http://你的电脑IP:8129/be7000-latest.tar.gz  或  /mnt/usb-xxxx/xxx.tar.gz" />
+                 placeholder="http://192.168.31.50:8129/be7000-latest.tar.gz  或  /mnt/usb-XXXX/xxx.tar.gz" />
           <button class="btn h-8 px-3 text-[12px]" :disabled="upBusy" @click="importPack">
             {{ upBusy ? '拉取并校验中…' : '从地址导入' }}
           </button>
