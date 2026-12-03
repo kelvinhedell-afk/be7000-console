@@ -2,10 +2,10 @@
 import { ref, computed, onMounted } from 'vue'
 import { api } from '../api'
 import { fetchLinks, linksFor, saveLink } from '../links'
+import { CGI_BASE, withToken } from '../cgi'
 
 const HOST = location.hostname
-const API = 'http://' + HOST + ':9002/cgi-bin/compose'
-const token = () => localStorage.getItem('sd_token') || ''
+const API = CGI_BASE + '/compose'
 
 const list = ref([])
 const containers = ref([])
@@ -20,11 +20,11 @@ const form = ref({ name: '', yaml: '' })
 async function call(action, params, method) {
   const qs = new URLSearchParams({ action })
   Object.keys(params || {}).forEach(k => qs.set(k, params[k]))
-  const url = API + (method === 'POST' ? '' : '?' + qs.toString() + '&t=' + Date.now())
-  const opt = { headers: { Authorization: token() }, cache: 'no-store' }
+  const url = method === 'POST' ? withToken(API) : withToken(API + '?' + qs.toString())
+  const opt = {}
   if (method === 'POST') {
     opt.method = 'POST'
-    opt.headers['Content-Type'] = 'application/x-www-form-urlencoded'
+    opt.headers = { 'Content-Type': 'application/x-www-form-urlencoded' }
     opt.body = qs.toString()
   }
   const ctl = new AbortController()
