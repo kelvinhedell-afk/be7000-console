@@ -1,9 +1,9 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 
+import { CGI_BASE as CGI, cgiJson } from '../../cgi'
+
 const HOST = location.hostname
-const CGI = 'http://' + HOST + ':9002/cgi-bin'
-const token = () => localStorage.getItem('sd_token') || ''
 const legacy = 'http://' + HOST + ':9001/legacy/'
 
 const latest = ref(null)
@@ -17,13 +17,7 @@ const logFilter = ref('all')
 const logLimit = ref(200)
 
 async function call(path, opts) {
-  const r = await fetch(CGI + path, {
-    headers: { Authorization: token() },
-    cache: 'no-store',
-    ...(opts || {})
-  })
-  if (!r.ok) throw new Error('HTTP ' + r.status)
-  return await r.json()
+  return await cgiJson(path, opts || {})
 }
 
 async function loadLatest() {
@@ -61,12 +55,7 @@ async function runNow() {
   busy.value = 'run'
   error.value = ''
   try {
-    const r = await fetch(CGI + '/selftest?action=run', {
-      method: 'POST',
-      headers: { Authorization: token() },
-      cache: 'no-store'
-    })
-    const d = await r.json()
+    const d = await cgiJson('/selftest?action=run', { method: 'POST' })
     if (d && d.started === false) { error.value = d.msg || '自检正在运行'; return }
     for (let i = 0; i < 40; i++) {
       await new Promise(x => setTimeout(x, 1500))
