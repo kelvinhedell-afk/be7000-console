@@ -1,11 +1,11 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch } from 'vue'
 import { enqueue, dropPending } from '../queue'
+import { buildAppIndex, appOfHost, isBackground, etld, loadAppCache, saveAppCache } from '../apps'
+import { cgiFetch, cgiJson } from '../cgi'
 
 const HOST = location.hostname
-const CGI = 'http://' + HOST + ':9002/cgi-bin'
 const ICON = 'http://' + HOST + ':9002/icons/'
-const token = () => localStorage.getItem('sd_token') || ''
 
 const tab = ref('board')
 const clients = ref([])
@@ -13,6 +13,7 @@ const samples = ref([])
 const metrics = ref(null)
 const rows = ref([])
 const auditPage = ref(1)
+const hideBg = ref(true) // 上网记录默认隐藏后台探测（系统心跳/DDNS/IP 探测）
 const flow = ref(null)
 const policies = ref([])
 const apps = ref([])
@@ -23,12 +24,14 @@ const form = ref({ name: '', type: 'block', users: [], apps: [], sites: '', star
 const conn = ref(null)
 const wan = ref(null)
 const actRows = ref([])
-const appsIdx = ref([])
+const appsIdx = ref(loadAppCache())
 const devQuery = ref('')
 const devDetail = ref(null)
 const devNames = ref({})
 const remarks = ref({})
 const appByIp = ref({})
+const visitRows = ref([]) // Clash 实时连接累计（真实字节），看板应用分布优先用它
+const appIndex = computed(() => buildAppIndex(appsIdx.value))
 const newApp = ref({ name: '', pkg: '', domains: '' })
 const iconStatus = ref(null)
 const iconSrc = ref({})
@@ -70,13 +73,12 @@ async function cgi(path, ms, method, body) {
     hardTimer = setTimeout(() => { try { ctl.abort() } catch (e) { } reject(new Error('timeout')) }, limit)
   })
   try {
-    const opt = { method: method || 'GET', headers: { Authorization: token() }, cache: 'no-store', signal: ctl.signal }
+    const opt = { method: method || 'GET', signal: ctl.signal }
     if (body) {
-      opt.headers = { ...opt.headers, 'Content-Type': 'application/x-www-form-urlencoded' }
+      opt.headers = { 'Content-Type': 'application/x-www-form-urlencoded' }
       opt.body = body
     }
-    const req = fetch(CGI + path, opt)
-      .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
+    const req = cgiJson(path, opt)
     return await Promise.race([req, hard])
   } finally { clearTimeout(hardTimer) }
 }
@@ -273,7 +275,7 @@ async function renameDevice(c) {
   if (v === null) return
   try {
     const body = 'mac=' + encodeURIComponent(c.mac || '') + '&name_b64=' + encodeURIComponent(b64utf8(v.trim()))
-    const r = await fetch(CGI + '/remark', { method: 'POST', headers: { Authorization: token(), 'Content-Type': 'application/x-www-form-urlencoded' }, body, cache: 'no-store' })
+    const r = await cgiFetch('/remark', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body })
     const d = await r.json()
     if (d && d.remarks) remarks.value = d.remarks
     error.value = ''
@@ -400,12 +402,22 @@ async function loadWan() {
   try { wan.value = await qcg('/wan', 20000) } catch (e) { } finally { end('wan') }
 }
 
+// 拉一次 Clash 实时连接累计（真实字节），看板应用分布与终端 chip 共用
+async function loadVisitsRows() {
+  try {
+    const v = await qcg('/visits', 8000)
+    if (v && v.ok && Array.isArray(v.rows)) visitRows.value = v.rows
+    return v
+  } catch (e) { return null }
+}
+
 async function loadBoardExtra() {
   if (!begin('board')) return
   try {
     loadWan()
     if (!clients.value.length) loadClients()
     try { const d = await qcg('/conn', 5000); if (d) conn.value = d } catch (e) { }
+    loadVisitsRows()
     if (!appsIdx.value.length) { try { const d = await qcg('/apps', 8000); if (Array.isArray(d)) appsIdx.value = d } catch (e) { } }
     if (!inflight.act || Date.now() - inflight.act > 60000) {
       inflight.act = Date.now()
@@ -435,25 +447,51 @@ async function loadDeviceApps() {
     if (!appsIdx.value.length) {
       try { const a = await qcg('/apps', 10000); if (Array.isArray(a)) appsIdx.value = a } catch (e) { }
     }
-    const d = await qcg('/activity?limit=800', 20000)
-    const rows = (d && d.data) || []
-    const byName = {}
-    for (const a of appsIdx.value) byName[a.name] = a
-    const map = {}
-    for (const e of rows) {
-      const ip = e.client
-      const name = domainAppName((e.question || {}).name)
-      if (!ip || !name) continue
-      map[ip] = map[ip] || {}
-      map[ip][name] = (map[ip][name] || 0) + 1
+    const acc = {}
+    let got = false
+    // 首选：实时连接（Clash /connections 累计，真实字节，按 MAC 归到设备）
+    try {
+      const v = await loadVisitsRows()
+      if (v && v.ok && Array.isArray(v.rows) && v.rows.length) {
+        const ipOfMac = {}
+        for (const c of clients.value) if (c.mac) ipOfMac[String(c.mac).toUpperCase()] = c.ip
+        for (const r of v.rows) {
+          const src = String(r[0] || '')
+          const host = r[1]
+          const b = Number(r[2]) || 0
+          if (!host || !b || isBackground(host)) continue
+          const ip = src.indexOf(':') >= 0 ? ipOfMac[src.toUpperCase()] : (src.indexOf('.') >= 0 ? src : ipOfMac[src.toUpperCase()])
+          if (!ip) continue
+          const a = appOfHost(appIndex.value, host)
+          const nm = a ? a.name : etld(host)
+          acc[ip] = acc[ip] || {}
+          const e = acc[ip][nm] || (acc[ip][nm] = { id: a ? a.id : '', name: nm, n: 0, bytes: 0 })
+          e.bytes += b
+          e.n += 1
+        }
+        got = Object.keys(acc).length > 0
+      }
+    } catch (e) { }
+    // 回退：DNS 日志
+    if (!got) {
+      const d = await qcg('/activity?limit=800', 20000)
+      for (const e of ((d && d.data) || [])) {
+        const ip = e.client
+        const host = (e.question || {}).name
+        if (!ip || !host || isBackground(host)) continue
+        const a = appOfHost(appIndex.value, host)
+        const nm = a ? a.name : etld(host)
+        acc[ip] = acc[ip] || {}
+        const x = acc[ip][nm] || (acc[ip][nm] = { id: a ? a.id : '', name: nm, n: 0, bytes: 0 })
+        x.n += 1
+      }
     }
     const out = {}
-    for (const ip of Object.keys(map)) {
-      out[ip] = Object.keys(map[ip]).map(k => ({ id: (byName[k] || {}).id || '', name: k, n: map[ip][k] }))
-        .sort((a, b) => b.n - a.n).slice(0, 5)
+    for (const ip of Object.keys(acc)) {
+      out[ip] = Object.values(acc[ip]).sort((a, b) => (b.bytes - a.bytes) || (b.n - a.n)).slice(0, 5)
     }
     appByIp.value = out
-    if (out && Object.keys(out).length) error.value = ''
+    if (Object.keys(out).length) error.value = ''
   } catch (e) { } finally { end('devapps') }
 }
 
@@ -535,24 +573,44 @@ async function openDetail(c) {
 }
 
 function domainAppName(name) {
-  if (!name) return ''
-  for (const a of appsIdx.value) {
-    for (const d of (a.domains || [])) {
-      if (name === d || name.endsWith('.' + d)) return a.name
-    }
-  }
-  return ''
+  if (!name || isBackground(name)) return ''
+  const a = appOfHost(appIndex.value, name)
+  return a ? a.name : ''
+}
+function ipName(ip) {
+  const c = (clients.value || []).find(x => x.ip === ip)
+  return c ? name(c) : (ip || '—')
+}
+function domainAppId(name) {
+  if (!name || isBackground(name)) return ''
+  const a = appOfHost(appIndex.value, name)
+  return a ? a.id : ''
 }
 
 const PALETTE = ['#F5A524', '#6EA8FE', '#3DD68C', '#F0584A', '#B794F6', '#4FD1C5', '#E2B93B']
-const appCounts = computed(() => {
+// 应用分布：优先 Clash 真实流量（字节），拿不到再退回 DNS 次数
+const appTraffic = computed(() => {
+  if (visitRows.value.length) {
+    const m = {}
+    for (const r of visitRows.value) {
+      const host = r[1]
+      const b = Number(r[2]) || 0
+      if (!host || !b || isBackground(host)) continue
+      const a = appOfHost(appIndex.value, host)
+      const nm = a ? a.name : etld(host)
+      m[nm] = (m[nm] || 0) + b
+    }
+    const list = Object.keys(m).map(k => ({ name: k, v: m[k] })).sort((x, y) => y.v - x.v)
+    if (list.length) return { list, bytes: true }
+  }
   const m = {}
   for (const e of actRows.value) {
     const n = domainAppName((e.question || {}).name)
     if (n) m[n] = (m[n] || 0) + 1
   }
-  return Object.keys(m).map(k => ({ name: k, v: m[k] })).sort((a, b) => b.v - a.v)
+  return { list: Object.keys(m).map(k => ({ name: k, v: m[k] })).sort((x, y) => y.v - x.v), bytes: false }
 })
+const appCounts = computed(() => appTraffic.value.list)
 const donut = computed(() => {
   const top = appCounts.value.slice(0, 6)
   let parts = top.slice()
@@ -590,7 +648,11 @@ async function loadPolicies() {
   try { const d = await qcg('/policy?action=list'); policies.value = Array.isArray(d) ? d : [] } catch (e) { error.value = e.message }
 }
 async function loadApps() {
-  try { const d = await qcg('/apps', 30000); apps.value = Array.isArray(d) ? d : [] } catch (e) { if (e.message !== 'dropped') error.value = e.message }
+  try {
+    const d = await qcg('/apps', 30000)
+    apps.value = Array.isArray(d) ? d : []
+    if (apps.value.length) { appsIdx.value = apps.value; saveAppCache(apps.value) }
+  } catch (e) { if (e.message !== 'dropped') error.value = e.message }
 }
 
 function toggleArr(list, v) {
@@ -767,6 +829,8 @@ const auditPages = computed(() => Math.max(1, Math.ceil(filtered.value.length / 
 const pagedAudit = computed(() => filtered.value.slice((auditPage.value - 1) * pageSize.value, auditPage.value * pageSize.value))
 
 const filtered = computed(() => rows.value.filter(e => {
+  // 后台探测类域名（ipw.cn / icanhazip / ident.me / miwifi / fnnas ...）对用户没有意义，默认折叠
+  if (hideBg.value && isBackground(e.question && e.question.name)) return false
   const blk = isBlocked(e)
   if (fStatus.value === 'blocked' && !blk) return false
   if (fStatus.value === 'allowed' && blk) return false
@@ -892,15 +956,15 @@ watch(tab, v => {
           <div class="flex items-center gap-6">
             <div class="w-[150px] h-[150px] rounded-full relative shrink-0" :style="{ background: 'conic-gradient(' + donut.gradient + ')' }">
               <div class="absolute inset-[18px] rounded-full bg-surface flex flex-col items-center justify-center">
-                <span class="text-[20px] font-semibold tabular-nums">{{ donut.total }}</span>
-                <span class="text-[10px] text-faint">次访问</span>
+                <span class="text-[20px] font-semibold tabular-nums">{{ appTraffic.bytes ? bytes(donut.total) : donut.total }}</span>
+                <span class="text-[10px] text-faint">{{ appTraffic.bytes ? '流量' : '次访问' }}</span>
               </div>
             </div>
             <div class="space-y-2 min-w-0 flex-1">
               <div v-for="d in donut.items" :key="d.name" class="flex items-center gap-2 text-[12px]">
                 <span class="w-2 h-2 rounded-sm shrink-0" :style="{ background: d.color }"></span>
                 <span class="truncate flex-1">{{ d.name }}</span>
-                <span class="text-faint tabular-nums">{{ d.v }}</span>
+                <span class="text-faint tabular-nums">{{ appTraffic.bytes ? bytes(d.v) : d.v }}</span>
               </div>
               <div v-if="!donut.items.length" class="text-[12px] text-faint">暂无数据</div>
             </div>
@@ -1031,7 +1095,7 @@ watch(tab, v => {
                   <span v-for="a in (appByIp[c.ip] || [])" :key="a.name" class="inline-flex items-center gap-1 h-[22px] pl-0.5 pr-2 rounded-md bg-raised">
                     <img :src="ICON + a.id + '.png'" class="w-[18px] h-[18px] rounded object-contain bg-surface" @error="e => e.target.style.visibility = 'hidden'" />
                     <span class="text-[11px]">{{ a.name }}</span>
-                    <span class="text-[10px] text-faint">{{ a.n }}</span>
+                    <span class="text-[10px] text-faint">{{ a.bytes ? bytes(a.bytes) : a.n }}</span>
                   </span>
                   <span v-if="!(appByIp[c.ip] || []).length" class="text-faint text-[11px]">—</span>
                 </div>
@@ -1089,6 +1153,7 @@ watch(tab, v => {
             <span v-for="a in appByIp[c.ip]" :key="a.name" class="inline-flex items-center gap-1 h-[20px] pl-0.5 pr-1.5 rounded-md bg-raised">
               <img :src="ICON + a.id + '.png'" class="w-4 h-4 rounded object-contain" @error="e => e.target.style.visibility = 'hidden'" />
               <span class="text-[10px]">{{ a.name }}</span>
+              <span v-if="a.bytes" class="text-[9px] text-faint">{{ bytes(a.bytes) }}</span>
             </span>
           </div>
 
@@ -1204,21 +1269,29 @@ watch(tab, v => {
           <option value="allowed">仅放行</option>
         </select>
         <button class="btn" @click="loadAudit">{{ loadingRows ? '查询中…' : '查询' }}</button>
-        <span class="text-[12px] text-faint">共 {{ filtered.length }} 条</span>
+        <button class="btn" :class="hideBg ? '' : 'text-signal'" @click="hideBg = !hideBg">
+          {{ hideBg ? '已隐藏后台探测' : '显示后台探测' }}
+        </button>
+        <span class="text-[12px] text-faint">共 {{ filtered.length }} 条<template v-if="hideBg">（另有 {{ rows.length - filtered.length }} 条后台探测已隐藏）</template></span>
       </div>
       <div class="card overflow-hidden">
         <table class="w-full">
-          <thead><tr><th class="th">时间</th><th class="th">设备</th><th class="th">域名</th><th class="th">结果</th></tr></thead>
+          <thead><tr><th class="th">时间</th><th class="th">设备</th><th class="th">域名</th><th class="th">应用</th><th class="th">结果</th></tr></thead>
           <tbody>
             <tr v-for="(e, i) in pagedAudit" :key="i" class="hover:bg-raised/60">
               <td class="td text-muted font-mono text-[12px]">{{ clock(e.time) }}</td>
-              <td class="td text-muted">{{ e.client }}</td>
+              <td class="td text-muted">{{ ipName(e.client) }}</td>
               <td class="td">{{ e.question && e.question.name }}</td>
+              <td class="td text-muted">
+                <template v-if="domainAppName(e.question && e.question.name)">{{ domainAppName(e.question && e.question.name) }}</template>
+                <span v-else-if="isBackground(e.question && e.question.name)" class="text-faint">后台探测</span>
+                <span v-else>—</span>
+              </td>
               <td class="td">
                 <span :class="isBlocked(e) ? 'text-danger' : 'text-ok'">{{ isBlocked(e) ? '拦截' : '放行' }}</span>
               </td>
             </tr>
-            <tr v-if="!filtered.length"><td class="td text-faint" colspan="4">{{ loadingRows ? '查询中…' : '暂无记录' }}</td></tr>
+            <tr v-if="!filtered.length"><td class="td text-faint" colspan="5">{{ loadingRows ? '查询中…' : '暂无记录' }}</td></tr>
           </tbody>
         </table>
       </div>
