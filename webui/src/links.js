@@ -1,11 +1,12 @@
 // 容器入口链接：自动端口 + 手工配置（服务端 links.tsv）
+import { CGI_BASE, withToken } from './cgi'
+
 const HOST = location.hostname
-const API = 'http://' + HOST + ':9002/cgi-bin/links'
-const token = () => localStorage.getItem('sd_token') || ''
+const API = CGI_BASE + '/links'
 
 export async function fetchLinks() {
   try {
-    const r = await fetch(API + '?action=get&t=' + Date.now(), { headers: { Authorization: token() }, cache: 'no-store' })
+    const r = await fetch(withToken(API + '?action=get'))
     const d = await r.json()
     return (d && d.links) || {}
   } catch (e) { return {} }
@@ -13,13 +14,11 @@ export async function fetchLinks() {
 
 export async function saveLink(key, url) {
   const b = btoa(unescape(encodeURIComponent(url)))
-  await fetch(API + '?action=set&key=' + encodeURIComponent(key) + '&url_b64=' + encodeURIComponent(b),
-    { headers: { Authorization: token() }, cache: 'no-store' })
+  await fetch(withToken(API + '?action=set&key=' + encodeURIComponent(key) + '&url_b64=' + encodeURIComponent(b)))
 }
 
 export async function deleteLink(key) {
-  await fetch(API + '?action=del&key=' + encodeURIComponent(key),
-    { headers: { Authorization: token() }, cache: 'no-store' })
+  await fetch(withToken(API + '?action=del&key=' + encodeURIComponent(key)))
 }
 
 // 已发布端口 → 链接
