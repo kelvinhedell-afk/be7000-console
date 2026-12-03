@@ -547,6 +547,10 @@ sh /tmp/x/*/restore/restore.sh --apply --force
 
 更多见 [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md)。
 
+> **两个「看起来像 UI 问题、其实是数据/连接层问题」的经典故障**，复盘写在 [`docs/VISITS.md`](docs/VISITS.md)：
+> 「正在访问」长期只有 GitHub / Telegram（错把 DNS 日志当访问记录 + 应用按首个命中归属），
+> 以及首屏偶发 6–12 秒卡死（跨源 + `Authorization` 头触发 CORS 预检，预检毒化 uhttpd 的 keep-alive 连接池）。
+
 ### 升级
 
 ```sh
