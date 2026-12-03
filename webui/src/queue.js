@@ -4,13 +4,14 @@ const pending = []
 const byKey = new Map()
 
 export function enqueue(key, fn, opts) {
-  const maxQueue = (opts && opts.maxQueue) || 6
+  const maxQueue = (opts && opts.maxQueue) || 16
   const dedupe = !(opts && opts.dedupe === false)
   if (dedupe && byKey.has(key)) return byKey.get(key)
   let task
   task = new Promise((resolve, reject) => {
     if (pending.length >= maxQueue) { reject(new Error('请求排队过多，请稍后重试')); return }
-    pending.push({ key, fn, resolve, reject })
+    const item = { key, fn, resolve, reject }
+    if (opts && opts.priority) pending.unshift(item); else pending.push(item)
     pump()
   })
   if (dedupe) {
