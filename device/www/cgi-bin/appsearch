@@ -1,0 +1,218 @@
+#!/bin/sh
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+
+tok=${HTTP_AUTHORIZATION#Bearer }
+AUTH=/tmp/xq_live.auth
+now=$(date +%s)
+ok=0
+if [ -f "$AUTH" ]; then
+  ats=$(cut -f1 "$AUTH" 2>/dev/null)
+  atok=$(cut -f2 "$AUTH" 2>/dev/null)
+  if [ "$atok" = "$tok" ] && [ -n "$ats" ] && [ $((now - ats)) -lt 300 ]; then ok=1; fi
+fi
+if [ $ok -ne 1 ]; then
+  if [ -n "$tok" ]; then
+    c=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+    if [ "$c" = "200" ]; then ok=1; printf '%s\t%s\n' "$now" "$tok" > "$AUTH"; fi
+  fi
+fi
+if [ $ok -ne 1 ]; then
+  printf '{"ok":false,"code":401}'
+  exit 0
+fi
+
+APPS=/data/monitor/apps.tsv
+CUSTOM=/data/monitor/custom-apps.tsv
+touch "$CUSTOM" 2>/dev/null
+body=""
+if [ "$REQUEST_METHOD" = "POST" ]; then body=$(cat); fi
+param() {
+  v=$(printf '%s' "$body" | sed -n "s/.*$1=\([^&]*\).*/\1/p")
+  [ -z "$v" ] && v=$(printf '%s' "$QUERY_STRING" | sed -n "s/.*$1=\([^&]*\).*/\1/p")
+  printf '%s' "$v"
+}
+urldecode() {
+  printf '%s' "$1" | awk '{
+    out = ""
+    n = length($0)
+    for (i = 1; i <= n; i++) {
+      c = substr($0, i, 1)
+      if (c == "%") {
+        h = toupper(substr($0, i + 1, 2))
+        v = index("0123456789ABCDEF", substr(h, 1, 1)) - 1
+        w = index("0123456789ABCDEF", substr(h, 2, 1)) - 1
+        out = out sprintf("%c", v * 16 + w)
+        i += 2
+      } else if (c == "+") { out = out " " } else { out = out c }
+    }
+    printf "%s", out
+  }'
+}
+
+action=$(param action)
+src=$(param src)
+q=$(param q)
+list=$(param list)
+cat=$(param cat)
+
+json_esc() { printf '%s' "$1" | tr -d '\\"' | tr -d '\001-\037'; }
+
+# 输出 JSON 数组：stdin 每行 pkg|name|source
+# 输出 JSON 数组：stdin 每行 pkg|name|cat|icon|source
+emit() {
+  printf '{"ok":true,"items":['
+  first=1
+  while IFS='|' read -r pkg name ecat icon source; do
+    [ -z "$pkg" ] && continue
+    [ $first -eq 0 ] && printf ','
+    first=0
+    seen="no"
+    awk -F'|' -v p="$pkg" '$3==p{found=1} END{exit !found}' "$APPS" "$CUSTOM" 2>/dev/null && seen="yes"
+    printf '{"name":"%s","pkg":"%s","cat":"%s","icon":"%s","src":"%s","have":"%s"}' "$name" "$pkg" "$ecat" "$icon" "$source" "$seen"
+  done
+  printf ']}'
+}
+
+if [ "$action" = "import" ]; then
+  # 导入选中：pkg=name=cat=icon;pkg=...（POST，icon 可为空）
+  items=$(urldecode "$(param items)")
+  dcat=$(urldecode "$(param cat)")
+  dcat=$(json_esc "$dcat")
+  ICONS=/data/monitor/www/icons
+  mkdir -p "$ICONS" 2>/dev/null
+  echo "$items" | tr ';' '\n' | while IFS='=' read -r pkg name icate icon; do
+    [ -z "$pkg" ] && continue
+    case "$pkg" in *[!A-Za-z0-9._-]*) continue ;; esac
+    if awk -F'|' -v p="$pkg" '$3==p{found=1} END{exit !found}' "$APPS" "$CUSTOM" 2>/dev/null; then
+      continue
+    fi
+    cat="$icate"
+    [ -z "$cat" ] && cat="$dcat"
+    [ -z "$cat" ] && cat="工具"
+    cat=$(json_esc "$cat")
+    nm=$(json_esc "$name")
+    printf '%s|%s|%s|%s|\n' "user_$pkg" "$nm" "$pkg" "$cat" >> "$CUSTOM"
+    # 应用宝给的 icon 就是该应用自己的图标，直接下 128px，比事后搜索更准
+    if [ -n "$icon" ]; then
+      case "$icon" in
+        http://*|https://*)
+          u128=$(printf '%s' "$icon" | sed 's#/[0-9]\{1,4\}$#/128#')
+          curl -s -m 20 -A "Mozilla/5.0" -o "$ICONS/user_$pkg.png" "$u128" 2>/dev/null
+          [ -s "$ICONS/user_$pkg.png" ] || rm -f "$ICONS/user_$pkg.png"
+          ;;
+      esac
+    fi
+  done
+  n=$(awk -F'|' 'END{print NR}' "$APPS")
+  m=$(awk -F'|' 'END{print NR}' "$CUSTOM")
+  have=$(ls "$ICONS" 2>/dev/null | wc -l)
+  printf '{"ok":true,"total":%s,"custom":%s,"have":%s}' "$n" "$m" "$have"
+  exit 0
+fi
+
+if [ "$action" = "search" ]; then
+  if [ "$src" = "yyb" ] || [ "$src" = "play" ]; then :; else printf '{"ok":false,"msg":"bad src"}'; exit 0; fi
+  TMP=/tmp/aps.$$
+  if [ "$src" = "yyb" ]; then
+    kwq=$(urldecode "$q" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+    if [ "$list" = "hot" ] || { [ "$list" != "new" ] && [ -z "$kwq" ]; }; then
+      # 热门：popular + recommend 合并；关键词为空也走这里（空 q 只返回 6 条默认游戏）
+      curl -s -m 20 -A "Mozilla/5.0" "https://sj.qq.com/popular-app-list" -o "$TMP.a" 2>/dev/null
+      curl -s -m 20 -A "Mozilla/5.0" "https://sj.qq.com/recommend-list" -o "$TMP.b" 2>/dev/null
+      cat "$TMP.a" "$TMP.b" > "$TMP.html" 2>/dev/null
+      rm -f "$TMP.a" "$TMP.b"
+    elif [ "$list" = "new" ]; then
+      curl -s -m 25 -A "Mozilla/5.0" "https://sj.qq.com/software/new" -o "$TMP.html" 2>/dev/null
+    else
+      curl -s -m 25 -A "Mozilla/5.0" -G --data-urlencode "q=$kwq" "https://sj.qq.com/search" -o "$TMP.html" 2>/dev/null
+    fi
+    # 每个 app 对象拆成一行，逐行取 pkg/name/分类/图标；分类用应用宝自带的 cate_name_new
+    sed 's/},{/}\n{/g' "$TMP.html" 2>/dev/null | awk '
+      function fld(s, key,   p, v, q) {
+        p = index(s, "\"" key "\":\"")
+        if (p == 0) return ""
+        v = substr(s, p + length(key) + 4)
+        q = index(v, "\"")
+        if (q == 0) return ""
+        return substr(v, 1, q - 1)
+      }
+      function mapcat(cl,   c) {
+        c = cl
+        if (c ~ /SLG|AVG|STG|RPG|MOBA|棋牌|休闲|养成|游戏|射击|策略|动作|冒险|角色|竞技|模拟|辅助|卡牌|体育|竞速|音乐游戏|益智/) return "游戏"
+        if (c == "视频" || c == "短视频" || c == "影音") return "视频"
+        if (c == "音乐" || c == "音频") return "音乐"
+        if (c == "社交" || c == "聊天" || c == "通讯") return "聊天"
+        if (c == "理财" || c == "金融" || c == "银行") return "金融"
+        if (c == "购物" || c == "电商") return "购物"
+        if (c == "下载" || c == "网盘") return "下载"
+        if (c == "招聘" || c == "求职") return "招聘"
+        if (c == "教育" || c == "阅读" || c == "健康" || c == "生活" || c == "出行" || c == "美食") return "生活"
+        return "工具"
+      }
+      {
+        p = index($0, "\"pkg_name\":\"")
+        if (p == 0) next
+        rest = substr($0, p)              # 只在该应用对象范围内取字段
+        pkg = fld(rest, "pkg_name")
+        if (pkg == "") next
+        if (pkg == "com.tencent.android.qqdownloader") next
+        if (pkg ~ /^com\.tencent\.pcgame/ || pkg ~ /\.pcgame\./) next
+        if (seen[pkg]++) next
+        nm  = fld(rest, "name")
+        cl  = fld(rest, "cate_name_new")
+        ic  = fld(rest, "icon")
+        isg = fld(rest, "is_game")
+        if (cl == "") cl = fld(rest, "tag_name")
+        # 三重判断：is_game（最权威）→ 名字关键词 → 分类名
+        if (isg == "1") {
+          cat = "游戏"
+        } else if (isg == "") {
+          # 页面缺 is_game 时兜底：名字里有明显游戏词也算游戏
+          if (nm ~ /游戏|王者|传奇|斗地主|消消乐|跑酷|塔防|大作战|派对|三国|西游|英雄|竞技|对决|争霸|幻想|江湖|秘境|联盟|吃鸡|枪战|冒险|幻想|大战/) cat = "游戏"
+          else cat = mapcat(cl)
+        } else {
+          cat = mapcat(cl)
+        }
+        # 分类值必须在合法集合内
+        if (cat !~ /^(游戏|视频|音乐|聊天|金融|购物|下载|招聘|生活|工具|常用网站)$/) cat = "工具"
+        print pkg "|" nm "|" cat "|" ic "|yyb"
+      }' | head -60 | emit
+    rm -f "$TMP.html"
+    exit 0
+  fi
+  # play
+  PROXY=""
+  if netstat -lnt 2>/dev/null | grep -q '7890'; then PROXY="-x http://127.0.0.1:7890"; fi
+  kwq=$(urldecode "$q" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  if [ "$list" = "new" ] || [ -z "$kwq" ]; then
+    URL="https://play.google.com/store/apps?hl=zh_CN&gl=CN"
+  else
+    URL="https://play.google.com/store/search?q=$kwq&c=apps&hl=zh_CN&gl=CN"
+  fi
+  code=$(curl $PROXY -sL -m 30 -A "Mozilla/5.0" -o "$TMP.html" -w '%{http_code}' "$URL" 2>/dev/null)
+  if [ "$code" != "200" ]; then
+    rm -f "$TMP.html"
+    printf '{"ok":false,"msg":"Play 不可达（HTTP %s），请检查 Clash 节点"}' "$code"
+    exit 0
+  fi
+  grep -o 'id=[A-Za-z0-9_.]*' "$TMP.html" 2>/dev/null | sed 's/^id=//' \
+    | grep '^[a-z][a-z0-9_]*\.[a-z0-9_.]*$' | grep -v '^com.google' \
+    | awk '!seen[$1]++' | head -60 \
+    | awk -F'.' '{print $0"||工具||play"}' | emit
+  rm -f "$TMP.html"
+  exit 0
+fi
+
+printf '{"ok":false,"msg":"unknown action"}'

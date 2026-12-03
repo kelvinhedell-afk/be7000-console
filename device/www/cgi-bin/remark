@@ -1,0 +1,58 @@
+#!/bin/sh
+printf 'Content-Type: application/json\r\n'
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then printf '\r\n'; exit 0; fi
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+F=/data/monitor/remarks.tsv
+touch "$F"
+urldec() {
+  printf '%s' "$1" | awk '{
+    out = ""; n = length($0)
+    for (i = 1; i <= n; i++) {
+      ch = substr($0, i, 1)
+      if (ch == "%") {
+        h = toupper(substr($0, i + 1, 2))
+        v = index("0123456789ABCDEF", substr(h, 1, 1)) - 1
+        w = index("0123456789ABCDEF", substr(h, 2, 1)) - 1
+        if (v >= 0 && w >= 0) { out = out sprintf("%c", v * 16 + w); i += 2 }
+        else { out = out ch }
+      } else if (ch == "+") { out = out " " } else { out = out ch }
+    }
+    printf "%s", out
+  }'
+}
+emit() {
+  printf '{"remarks":{'
+  awk -F'\t' 'NF>=2 && $2 != "" { printf "%s\"%s\":\"%s\"", (n++ ? "," : ""), $1, $2 }' "$F"
+  printf '}}'
+}
+if [ "$REQUEST_METHOD" = "POST" ]; then
+  tok=${HTTP_AUTHORIZATION#Bearer }
+  c=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+  [ "$c" != "200" ] && { printf '{"ok":false,"code":401}'; exit 0; }
+  qs="$QUERY_STRING"
+  if [ -z "$qs" ]; then
+    len=${CONTENT_LENGTH:-0}
+    [ "$len" -gt 0 ] && qs=$(dd bs=1 count=$len 2>/dev/null)
+  fi
+  mac=$(printf '%s' "$qs" | sed -n 's/.*mac=\([^&]*\).*/\1/p')
+  # MAC 里的冒号会被 encodeURIComponent 转成 %3A，必须先解码再大写
+  mac=$(urldec "$mac" | tr -d ' ' | tr 'a-f' 'A-F')
+  nb64=$(printf '%s' "$qs" | sed -n 's/.*name_b64=\([^&]*\).*/\1/p')
+  # base64 里的 + / = 会被 encodeURIComponent 转义，这里还原
+  nb64=$(printf '%s' "$nb64" | sed -e 's|%2B|+|g' -e 's|%2F|/|g' -e 's|%3D|=|g' -e 's|%20| |g')
+  [ -z "$mac" ] && { printf '{"ok":false,"msg":"mac required"}'; exit 0; }
+  name=""
+  [ -n "$nb64" ] && name=$(printf '%s' "$nb64" | base64 -d 2>/dev/null)
+  TMP=/tmp/remarks.$$
+  awk -F'\t' -v m="$mac" '$1 != m' "$F" > "$TMP"
+  [ -n "$name" ] && printf '%s\t%s\n' "$mac" "$name" >> "$TMP"
+  mv "$TMP" "$F"
+  emit
+  exit 0
+fi
+emit

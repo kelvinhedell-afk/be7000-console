@@ -1,0 +1,31 @@
+# BE7000 Console —— 微信通知配置（模板）
+#
+# 用法：复制为 /data/monitor/notify.conf 并 chmod 600。
+#   cp notify.conf.example /data/monitor/notify.conf && chmod 600 /data/monitor/notify.conf
+# 改完不用重启：所有脚本每次都重新读取本文件。填好后先跑 `notify.sh --test` 验证。
+
+# 总开关：1=启用 0=关闭
+ENABLED=0
+
+# 通道：pushplus | serverchan | wxpusher | wecom
+#   pushplus    → TOKEN 填 pushplus.plus 的 token（微信扫码登录后在「一对一推送」里拿）
+#                 注意：pushplus 新账号必须先在 https://verify.pushplus.plus 实名才能发消息
+#   serverchan  → TOKEN 填 Server酱³ / sctapi 的 SendKey（形如 SCTxxxxx）
+#   wxpusher    → TOKEN 填 appToken 或 appToken:uid1,uid2（多个 uid 用逗号）
+#   wecom       → TOKEN 填企业微信群机器人的 key
+PROVIDER=pushplus
+
+# 凭证：只填 TOKEN 这一行
+TOKEN=
+
+# 标题前缀，方便在微信里一眼认出是路由器
+PREFIX=[BE7000]
+
+# 同一标题的最小发送间隔（秒）：默认 1 小时，避免 NAS 反复失败刷屏
+MIN_INTERVAL=3600
+
+# 恢复时是否也发一条「已恢复」
+NOTIFY_RECOVER=1
+
+# 每日日报：1=每次自动备份成功后发一条「每日备份正常」（确认通知链路活着）；0=只报忧
+NOTIFY_DAILY=1

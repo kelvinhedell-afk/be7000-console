@@ -1,0 +1,46 @@
+#!/bin/sh
+# WAN 流量按天累计：每分钟由 cron 调用
+# 真实上网口从默认路由动态获取（BE7000 是 pppoe-wan），没有则回退 eth3
+D=/data/monitor
+S=$D/wan_state
+H=$D/wan_hours
+L=$D/wan_daily
+IFACE=$(ip route show default 2>/dev/null | awk '{print $5; exit}')
+[ -z "$IFACE" ] && IFACE=eth3
+normalize() {
+  echo "$1" | awk '{for(i=1;i<=24;i++) printf "%s%s", (i>1?" ":""), ($i==""?0:$i); print ""}'
+}
+day=$(date +%F)
+hour=$(date +%H)
+hour=${hour#0}
+hour=$((hour + 1))
+set -- $(awk -v dev="$IFACE:" '$1==dev{gsub(/:/,"",$1);print $2,$10}' /proc/net/dev)
+rx=$1; tx=$2
+[ -z "$rx" ] && exit 0
+[ -f "$S" ] && read sday brx btx arx atx lrx ltx < "$S"
+if [ -z "$sday" ]; then sday=$day; brx=$rx; btx=$tx; arx=0; atx=0; fi
+if [ "$sday" != "$day" ]; then
+  if [ -n "$lrx" ]; then echo "$sday $((arx+lrx-brx)) $((atx+ltx-btx))" >> "$L"; fi
+  if [ -f "$L" ]; then tail -n 30 "$L" > "$L.tmp" && mv "$L.tmp" "$L"; fi
+  sday=$day; brx=$rx; btx=$tx; arx=0; atx=0; lrx=""; ltx=""
+elif [ -n "$lrx" ] && { [ "$rx" -lt "$lrx" ] || [ "$tx" -lt "$ltx" ]; }; then
+  arx=0; atx=0; brx=$rx; btx=$tx
+fi
+hrx=""; htx=""
+if [ -f "$H" ]; then
+  hday=$(head -n 1 "$H")
+  hrx=$(sed -n 2p "$H")
+  htx=$(sed -n 3p "$H")
+fi
+if [ "$hday" != "$day" ]; then hrx=""; htx=""; fi
+hrx=$(normalize "$hrx")
+htx=$(normalize "$htx")
+if [ -n "$lrx" ]; then
+  drx=$((rx - lrx)); dtx=$((tx - ltx))
+  [ "$drx" -lt 0 ] && drx=0
+  [ "$dtx" -lt 0 ] && dtx=0
+  hrx=$(echo $hrx | awk -v h=$hour -v d=$drx '{for(i=1;i<=NF;i++) if(i==h) $i=$i+d; print}')
+  htx=$(echo $htx | awk -v h=$hour -v d=$dtx '{for(i=1;i<=NF;i++) if(i==h) $i=$i+d; print}')
+fi
+echo "$sday $brx $btx $arx $atx $rx $tx" > "$S"
+printf '%s\n%s\n%s\n' "$day" "$hrx" "$htx" > "$H"

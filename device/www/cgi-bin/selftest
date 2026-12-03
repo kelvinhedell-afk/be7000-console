@@ -1,0 +1,147 @@
+#!/bin/sh
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+
+tok=${HTTP_AUTHORIZATION#Bearer }
+AUTH=/tmp/xq_live.auth
+now=$(date +%s)
+ok=0
+if [ -f "$AUTH" ]; then
+  ats=$(cut -f1 "$AUTH" 2>/dev/null); atok=$(cut -f2 "$AUTH" 2>/dev/null)
+  if [ "$atok" = "$tok" ] && [ -n "$ats" ] && [ $((now - ats)) -lt 300 ]; then ok=1; fi
+fi
+if [ $ok -ne 1 ] && [ -n "$tok" ]; then
+  c=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+  if [ "$c" = "200" ]; then ok=1; printf '%s\t%s\n' "$now" "$tok" > "$AUTH"; fi
+fi
+if [ $ok -ne 1 ]; then printf '{"ok":false,"code":401}'; exit 0; fi
+
+ST=@USB@/selftest
+[ -d "$ST" ] || ST=/data/monitor/selftest
+DATA=/data/monitor
+
+body=""
+[ "$REQUEST_METHOD" = "POST" ] && body=$(cat)
+param() {
+  v=$(printf '%s' "$body" | sed -n "s/.*$1=\([^&]*\).*/\1/p")
+  [ -z "$v" ] && v=$(printf '%s' "$QUERY_STRING" | sed -n "s/.*$1=\([^&]*\).*/\1/p")
+  printf '%s' "$v"
+}
+action=$(param action)
+case "$action" in ''|latest) action=latest ;; esac
+
+if [ "$action" = "run" ]; then
+  if mkdir /tmp/selftest.lock 2>/dev/null; then
+    ( trap 'rmdir /tmp/selftest.lock 2>/dev/null' EXIT; /data/monitor/selftest.sh >/dev/null 2>&1 ) &
+    printf '{"ok":true,"started":true}'
+  else
+    printf '{"ok":true,"started":false,"msg":"自检正在运行"}'
+  fi
+  exit 0
+fi
+
+if [ "$action" = "status" ]; then
+  running=false
+  [ -d /tmp/selftest.lock ] && running=true
+  latest='null'
+  [ -f "$ST/latest.json" ] && latest=$(cat "$ST/latest.json" 2>/dev/null)
+  printf '{"ok":true,"running":%s,"latest":%s}' "$running" "$latest"
+  exit 0
+fi
+
+if [ "$action" = "latest" ]; then
+  if [ -f "$ST/latest.json" ]; then
+    printf '{"ok":true,'
+    cat "$ST/latest.json" 2>/dev/null | sed 's/^{//; s/}$//'
+    printf '}'
+  else
+    printf '{"ok":true,"day":null}'
+  fi
+  exit 0
+fi
+
+if [ "$action" = "runs" ]; then
+  n=$(param days); case "$n" in ''|*[!0-9]*) n=14 ;; esac
+  printf '{"ok":true,"runs":['
+  first=1
+  tail -n "$n" "$ST/runs.tsv" 2>/dev/null | while IFS='	' read -r d t tot okn fail warn rate; do
+    [ -z "$d" ] && continue
+    [ $first -eq 0 ] && printf ','
+    first=0
+    printf '{"day":"%s","at":"%s","total":%s,"ok":%s,"fail":%s,"warn":%s,"rate":%s}' \
+      "$d" "$t" "${tot:-0}" "${okn:-0}" "${fail:-0}" "${warn:-0}" "${rate:-0}"
+  done
+  printf ']}'
+  exit 0
+fi
+
+if [ "$action" = "log" ]; then
+  d=$(param date); case "$d" in ''|*[!0-9-]*) d=$(date +%F) ;; esac
+  lim=$(param limit); case "$lim" in ''|*[!0-9]*) lim=200 ;; esac
+  only=$(param only)
+  mod=$(param mod)
+  f="$ST/run-$d.jsonl"
+  if [ ! -f "$f" ]; then printf '{"ok":true,"logs":[],"msg":"该日无记录"}'; exit 0; fi
+  printf '{"ok":true,"logs":['
+  first=1
+  awk -v only="$only" -v mod="$mod" -v lim="$lim" '
+    {
+      if (mod != "" && index($0, "\"mod\":\"" mod "\"") == 0) next
+      if (only == "fail" && $0 !~ /"ok":false/) next
+      if (only == "warn" && $0 !~ /"sev":"P3"/) next
+      if (only == "skip" && $0 !~ /"ok":null/) next
+      print
+    }' "$f" | tail -n "$lim" | while read -r line; do
+    [ -z "$line" ] && continue
+    [ $first -eq 0 ] && printf ','
+    first=0
+    printf '%s' "$line"
+  done
+  printf ']}'
+  exit 0
+fi
+
+if [ "$action" = "suggest" ]; then
+  printf '{"ok":true,"items":['
+  first=1
+  add() {
+    [ $first -eq 0 ] && printf ','
+    first=0
+    printf '{"level":"%s","title":"%s","detail":"%s"}' "$1" "$2" "$3"
+  }
+  use=$(df -k /data 2>/dev/null | awk 'NR==2{printf "%d", $3*100/$2}')
+  [ "${use:-0}" -ge 80 ] && add warn "根分区空间不足" "/data 已用 ${use}%，建议清理 /data/monitor 下历史数据或迁移日志到 U 盘"
+  tot=$(wc -l < "$DATA/apps.tsv" 2>/dev/null || echo 0)
+  have=$(ls "$DATA/www/icons" 2>/dev/null | wc -l)
+  miss=$((tot - have))
+  [ "$miss" -gt 0 ] && add info "图标未补齐 $miss 个" "可在特征库点「补齐缺失图标」，或检查 Clash 节点（Play 兜底依赖它）"
+  nodom=$(awk -F'|' '$5==""' "$DATA/apps.tsv" 2>/dev/null | wc -l)
+  [ "${nodom:-0}" -gt 0 ] && add info "$nodom 个应用没有域名" "没有域名的特征无法用于流量识别，建议补充 domains"
+  pol=$(wc -l < "$DATA/policies.conf" 2>/dev/null || echo 0)
+  [ "${pol:-0}" -eq 0 ] && add info "尚未配置任何上网规则" "行为管理 → 规则添加 可创建时段/应用拦截规则"
+  blk=$(wc -l < "$DATA/blocked_clients" 2>/dev/null || echo 0)
+  [ "${blk:-0}" -gt 0 ] && add info "当前有 $blk 台终端被拉黑" "如有误拦可在行为管理 → 终端 里恢复"
+  cus=$(wc -l < "$DATA/custom-apps.tsv" 2>/dev/null || echo 0)
+  [ "${cus:-0}" -gt 0 ] && add info "特征库含 $cus 条导入项" "这些来自商店搜刮，建议定期用 recat 校正分类"
+  bad=0
+  [ -f "$ST/latest.json" ] && bad=$(sed -n 's/.*"fail":\([0-9]*\).*/\1/p' "$ST/latest.json" 2>/dev/null)
+  [ "${bad:-0}" -gt 0 ] && add warn "最近一次自检有 $bad 项失败" "在下方日志里筛选 only=fail 查看具体条目"
+  if [ "$first" -eq 1 ]; then
+    add ok "暂无改进建议" "各项指标正常"
+  fi
+  printf ']}'
+  exit 0
+fi
+
+printf '{"ok":false,"msg":"unknown action"}'

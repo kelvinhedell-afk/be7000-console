@@ -1,0 +1,53 @@
+#!/bin/sh
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+tok=${HTTP_AUTHORIZATION#Bearer }
+ok=0
+if [ -n "$tok" ]; then
+  c=$(curl -s -o /dev/null -m 8 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+  [ "$c" = "200" ] && ok=1
+fi
+if [ $ok -ne 1 ]; then
+  printf '{"error":"unauthorized"}'
+  exit 0
+fi
+
+HOST=$(hostname 2>/dev/null)
+[ -z "$HOST" ] && HOST=$(cat /proc/sys/kernel/hostname 2>/dev/null)
+MODEL=$(cat /tmp/sysinfo/model 2>/dev/null | head -1)
+FW=$(grep -m1 '^VERSION=' /etc/os-release 2>/dev/null | cut -d'"' -f2)
+[ -z "$FW" ] && FW=$(cat /etc/version 2>/dev/null | head -1)
+KERNEL=$(uname -r 2>/dev/null)
+UP=$(cut -d. -f1 /proc/uptime 2>/dev/null)
+LAN=$(ip -4 addr show br-lan 2>/dev/null | awk '/inet /{print $2; exit}')
+WAN=$(ip -4 addr show pppoe-wan 2>/dev/null | awk '/inet /{print $2; exit}')
+[ -z "$WAN" ] && WAN=$(ip -4 addr show eth3 2>/dev/null | awk '/inet /{print $2; exit}')
+GW=$(ip route 2>/dev/null | awk '/^default/{print $3; exit}')
+DNS=$(grep -m1 '^nameserver' /etc/resolv.conf 2>/dev/null | awk '{print $2}')
+set -- $(df -k @USB@ 2>/dev/null | tail -1 | awk '{print $2, $3, $4}')
+DT=$1
+DU=$2
+DF=$3
+
+esc() { printf '%s' "$1" | sed 's/"/\\"/g'; }
+printf '{"host":"%s","model":"%s","fw":"%s","kernel":"%s","uptime":%s,"lan":"%s","wan":"%s","gw":"%s","dns":"%s","disk":{"total":%s,"used":%s,"free":%s},"ports":[' \
+  "$(esc "$HOST")" "$(esc "$MODEL")" "$(esc "$FW")" "$(esc "$KERNEL")" "${UP:-0}" "$(esc "$LAN")" "$(esc "$WAN")" "$(esc "$GW")" "$(esc "$DNS")" "${DT:-0}" "${DU:-0}" "${DF:-0}"
+first=1
+for e in eth0 eth1 eth2 eth3; do
+  sp=$(cat /sys/class/net/$e/speed 2>/dev/null)
+  st=$(cat /sys/class/net/$e/operstate 2>/dev/null)
+  [ -z "$sp" ] && sp=-1
+  if [ $first -eq 1 ]; then first=0; else printf ','; fi
+  printf '{"n":"%s","speed":%s,"state":"%s"}' "$e" "$sp" "$st"
+done
+printf ']}'

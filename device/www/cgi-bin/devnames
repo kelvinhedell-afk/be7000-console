@@ -1,0 +1,14 @@
+#!/bin/sh
+printf 'Content-Type: application/json\r\n'
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Methods: GET, OPTIONS\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then printf '\r\n'; exit 0; fi
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+if [ -s /data/monitor/devnames.json ]; then
+  cat /data/monitor/devnames.json
+else
+  printf '{"devices":{}}'
+fi

@@ -1,0 +1,148 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html, body, #app { height: 100%; }
+  body { font-feature-settings: 'tnum' 1; background: #0f1318; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: #3a444e; border-radius: 6px; }
+  ::-webkit-scrollbar-track { background: #12171c; }
+}
+
+@layer components {
+  /* ---------- AdminLTE v4 结构 ---------- */
+  .app-shell { @apply min-h-full flex bg-bg text-ink; }
+
+  .sidebar {
+    @apply shrink-0 bg-sidebar border-r border-line flex flex-col;
+  }
+  .sidebar-brand {
+    @apply h-[58px] shrink-0 flex items-center gap-2.5 px-4 border-b border-line/70 safe-top;
+  }
+  .sidebar-brand-icon {
+    @apply w-8 h-8 rounded-[6px] bg-primary text-white flex items-center justify-center shrink-0;
+  }
+  .sidebar-user {
+    @apply flex items-center gap-2.5 px-4 py-3 border-b border-line/70;
+  }
+  .avatar {
+    @apply w-8 h-8 rounded-full bg-raised border border-line flex items-center justify-center text-[12px] text-muted shrink-0;
+  }
+  .sidebar-nav { @apply flex-1 overflow-y-auto px-2 py-3 space-y-0.5; }
+  .nav-caption { @apply px-3 pt-3 pb-1.5 text-[10px] uppercase tracking-[.08em] text-faint; }
+  .nav-link {
+    @apply w-full flex items-center gap-2.5 h-9 px-3 rounded-[4px] text-[13px] text-muted
+           border-l-2 border-transparent transition-colors;
+  }
+  .nav-link:hover { @apply bg-raised text-ink; }
+  .nav-link.active {
+    @apply bg-primary/15 text-white border-l-primary font-medium;
+  }
+  .nav-link svg { @apply w-[15px] h-[15px] shrink-0 opacity-80; }
+  .sidebar-footer { @apply p-3 border-t border-line/70 safe-bottom; }
+
+  .topbar {
+    @apply h-[52px] shrink-0 flex items-center gap-3 px-4 md:px-5
+           bg-surface border-b border-line safe-top;
+  }
+  .conn-pill {
+    @apply inline-flex items-center gap-1.5 h-6 px-2 rounded-full text-[11px] border;
+  }
+  .conn-pill.ok { @apply text-ok border-ok/40 bg-ok/10; }
+  .conn-pill.bad { @apply text-danger border-danger/40 bg-danger/10; }
+
+  .content-header {
+    @apply flex flex-wrap items-end justify-between gap-2 px-4 md:px-5 pt-4 pb-2;
+  }
+  .content-header h1 { @apply text-[18px] leading-tight font-medium text-ink; }
+  .crumb { @apply text-[11px] text-faint; }
+  .crumb span { @apply px-1 text-line; }
+  .app-content { @apply flex-1 overflow-auto px-4 md:px-5 pb-5; }
+
+  .bottom-nav {
+    @apply fixed bottom-0 left-0 right-0 z-20 bg-surface border-t border-line safe-bottom;
+  }
+
+  /* ---------- 卡片 ---------- */
+  .card {
+    @apply bg-surface border border-line rounded-[6px]
+           shadow-[0_1px_2px_rgba(0,0,0,.28)];
+  }
+  .card-header {
+    @apply flex items-center justify-between gap-3 px-4 h-11 border-b border-line
+           text-[13px] font-medium text-ink;
+  }
+  .card-body { @apply p-4; }
+  .card-title { @apply text-[13px] font-medium text-ink; }
+  .card-tools { @apply flex items-center gap-2 text-[11px] text-faint; }
+
+  /* ---------- 统计小卡 ---------- */
+  .small-box {
+    @apply relative bg-surface border border-line rounded-[6px] p-4 overflow-hidden
+           shadow-[0_1px_2px_rgba(0,0,0,.28)];
+  }
+  .small-box-label { @apply text-[11px] text-muted pr-9 truncate; }
+  .small-box-value { @apply text-[20px] leading-tight font-semibold tabular-nums mt-1.5 whitespace-nowrap; }
+  .small-box-icon {
+    @apply absolute right-3 top-3 w-8 h-8 rounded-[6px] flex items-center justify-center;
+  }
+  .small-box-icon svg { @apply w-[18px] h-[18px]; }
+
+  /* ---------- 控件 ---------- */
+  .hairline { @apply border border-line; }
+  .btn {
+    @apply inline-flex items-center gap-1.5 h-[32px] px-3 rounded-[4px] border border-line
+           bg-raised text-[13px] text-ink hover:border-primary/60 hover:text-white transition-colors;
+  }
+  .btn-primary {
+    @apply bg-primary text-white border-primary font-medium
+           hover:brightness-110 hover:text-white;
+  }
+  .btn-danger { @apply text-danger border-line hover:border-danger hover:text-danger; }
+  .input {
+    @apply h-[32px] px-3 rounded-[4px] bg-bg border border-line text-[13px] text-ink
+           placeholder-faint outline-none focus:border-primary focus:ring-2 focus:ring-primary/20;
+  }
+  .label { @apply text-[11px] tracking-wide text-faint; }
+  .value { @apply text-[13px] text-ink tabular-nums; }
+  .th {
+    @apply text-left text-[11px] font-semibold uppercase tracking-[.04em] text-muted
+           px-4 py-2.5 bg-bg/60 border-b border-line;
+  }
+  .td { @apply px-4 py-2.5 border-b border-line text-[13px] tabular-nums align-middle; }
+  tbody tr:hover { background: rgba(255,255,255,.025); }
+  .tag { @apply inline-flex items-center h-[20px] px-2 rounded-[4px] text-[11px] bg-raised text-muted; }
+
+  /* 登录页 */
+  .login-wrap {
+    @apply min-h-full flex items-center justify-center px-6
+           bg-[radial-gradient(1200px_600px_at_50%_-10%,rgba(13,110,253,.18),transparent_60%)];
+  }
+  .login-card { @apply w-full max-w-[380px] card p-6 md:p-8; }
+}
+
+/* ---------- 移动端适配 ---------- */
+html { -webkit-text-size-adjust: 100%; }
+body { min-height: 100dvh; }
+
+@media (max-width: 767px) {
+  .card { overflow-x: auto !important; -webkit-overflow-scrolling: touch; }
+  table { min-width: 640px; }
+  .th, .td { padding: 9px 10px; white-space: nowrap; }
+  .input, input, textarea, select { font-size: 16px; }
+  .btn { height: 36px; padding-left: 12px; padding-right: 12px; }
+  .modal-card { max-height: calc(100dvh - 32px) !important; }
+  .content-header { padding-top: 12px; }
+}
+
+html.phone .card { overflow-x: auto !important; -webkit-overflow-scrolling: touch; }
+html.phone table { min-width: 640px; }
+html.phone .th, html.phone .td { padding: 9px 10px; white-space: nowrap; }
+html.phone .input, html.phone input, html.phone textarea, html.phone select { font-size: 16px; }
+html.phone .btn { height: 36px; }
+
+@supports (padding: env(safe-area-inset-bottom)) {
+  .safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+  .safe-top { padding-top: env(safe-area-inset-top); }
+}

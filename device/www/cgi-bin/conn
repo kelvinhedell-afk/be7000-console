@@ -1,0 +1,53 @@
+#!/bin/sh
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+tok=${HTTP_AUTHORIZATION#Bearer }
+ok=0
+if [ -n "$tok" ]; then
+  c=$(curl -s -o /dev/null -m 8 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+  [ "$c" = "200" ] && ok=1
+fi
+if [ $ok -ne 1 ]; then
+  printf '{"error":"unauthorized"}'
+  exit 0
+fi
+
+awk '
+{
+  s = ""; d = ""; p = ""; pr = ""
+  for (i = 1; i <= NF; i++) {
+    if ($i ~ /^src=/ && s == "") { split($i, a, "="); s = a[2] }
+    if ($i ~ /^dst=/ && d == "") { split($i, b, "="); d = b[2] }
+    if ($i ~ /^dport=/ && p == "") { split($i, c, "="); p = c[2] }
+    if ($i == "tcp" || $i == "udp" || $i == "icmp") { pr = $i }
+  }
+  total++
+  if (pr != "") { proto[pr]++ }
+  if (s != "") { sc[s]++ }
+  if (p != "") { pc[p]++ }
+}
+END {
+  printf "{\"total\":%d,\"proto\":{", total
+  f = 1
+  for (k in proto) { printf "%s\"%s\":%d", (f ? "" : ","), k, proto[k]; f = 0 }
+  printf "},\"clients\":["
+  f = 1
+  n = 0
+  for (k in sc) { if (n < 8) { printf "%s[\"%s\",%d]", (f ? "" : ","), k, sc[k]; f = 0; n++ } }
+  printf "],\"ports\":["
+  f = 1
+  n = 0
+  for (k in pc) { if (n < 10) { printf "%s[\"%s\",%d]", (f ? "" : ","), k, pc[k]; f = 0; n++ } }
+  printf "]}"
+}' /proc/net/nf_conntrack 2>/dev/null

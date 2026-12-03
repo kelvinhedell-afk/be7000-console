@@ -1,0 +1,68 @@
+#!/bin/sh
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+tok=${HTTP_AUTHORIZATION#Bearer }
+ok=0
+if [ -n "$tok" ]; then
+  c=$(curl -s -o /dev/null -m 8 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+  [ "$c" = "200" ] && ok=1
+fi
+if [ $ok -ne 1 ]; then
+  printf '{"ok":false,"code":401}'
+  exit 0
+fi
+
+ACC=/data/monitor/acct
+DAY=$(date +%Y-%m-%d)
+
+# live counters (fresh, not the 5-minute snapshot)
+U="/tmp/flowu.$$"
+D="/tmp/flowd.$$"
+iptables -w 2 -L XQ_UP -v -x -n 2>/dev/null | awk 'NR > 2 && $3 == "RETURN" { print $8, $2 }' > "$U"
+iptables -w 2 -L XQ_DOWN -v -x -n 2>/dev/null | awk 'NR > 2 && $3 == "RETURN" { print $9, $2 }' > "$D"
+
+printf '{"today":"%s","cur":{' "$DAY"
+awk 'NR == FNR { u[$1] = $2; next } { d[$1] = $2 }
+END {
+  f = 1
+  for (ip in u) {
+    printf "%s\"%s\":[%d,%d]", (f ? "" : ","), ip, u[ip], (ip in d ? d[ip] : 0)
+    f = 0
+  }
+}' "$U" "$D"
+printf '},"base":{'
+if [ -f "$ACC/base-$DAY.tsv" ]; then
+  awk -F'\t' '{ printf "%s\"%s\":[%d,%d]", (NR > 1 ? "," : ""), $1, $2, $3 }' "$ACC/base-$DAY.tsv"
+fi
+printf '},"last":{'
+if [ -f "$ACC/last.tsv" ]; then
+  awk -F'\t' '{ printf "%s\"%s\":[%d,%d]", (NR > 1 ? "," : ""), $1, $2, $3 }' "$ACC/last.tsv"
+fi
+printf '},"flow":['
+first=1
+for f in "$ACC/flow-$DAY.tsv"; do
+  [ -f "$f" ] || continue
+  awk -F'\t' -v first="$first" '{ printf "%s[\"%s\",\"%s\",\"%s\",%d,%d]", (first == 1 && NR == 1 ? "" : ","), $1, $2, $3, $4, $5 }' "$f"
+  first=0
+done
+printf '],"hist":['
+first=1
+for f in "$ACC"/hist-*.tsv; do
+  [ -f "$f" ] || continue
+  d=$(echo "$f" | sed 's|.*hist-||; s|\.tsv$||')
+  awk -F'\t' -v d="$d" -v first="$first" '{ printf "%s[\"%s\",\"%s\",%d,%d]", (first == 1 && NR == 1 ? "" : ","), d, $1, $2, $3 }' "$f"
+  first=0
+done
+printf ']}'
+rm -f "$U" "$D"

@@ -1,0 +1,43 @@
+# 构建产物与依赖
+node_modules/
+webui/node_modules/
+webui/dist/
+.pnpm-store/
+*.log
+
+# 运行时状态（不进仓库）
+device/root/*.log
+device/root/*.state
+device/root/*.cursor
+device/root/wan_daily*
+device/root/wan_hours*
+device/root/icons_ok.txt
+device/root/blocked_clients
+device/root/icon_auto
+device/root/audit_cats.report
+device/root/notify.state
+device/root/notify.daily.state
+
+# 敏感配置（用 config/*.example 代替）
+device/root/nas.conf
+device/root/notify.conf
+device/root/.selftest_auth
+device/root/agh.auth
+device/root/remarks.tsv
+device/root/devnames.json
+device/root/devmodels.tsv
+device/root/miot_cache.tsv
+device/root/apps.tsv.bak*
+
+# 备份包
+*.tar.gz
+*.tgz
+backups/
+backups-mirror/
+
+# 本地环境
+.DS_Store
+Thumbs.db
+*.swp
+.venv/
+__pycache__/

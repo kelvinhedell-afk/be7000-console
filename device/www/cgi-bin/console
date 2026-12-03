@@ -1,0 +1,42 @@
+#!/bin/sh
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+
+tok=${HTTP_AUTHORIZATION#Bearer }
+if [ -z "$tok" ]; then
+  printf '{"ok":false,"code":401,"msg":"missing token"}'
+  exit 0
+fi
+code=$(curl -s -o /dev/null -m 8 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+if [ "$code" != "200" ]; then
+  printf '{"ok":false,"code":401,"msg":"unauthorized"}'
+  exit 0
+fi
+
+body=$(cat)
+b64=$(printf '%s' "$body" | sed -n 's/^cmd=//p' | sed -e 's/%2B/+/g' -e 's/%2F/\//g' -e 's/%3D/=/g')
+cmd=$(printf '%s' "$b64" | base64 -d 2>/dev/null)
+if [ -z "$cmd" ]; then
+  printf '{"ok":false,"msg":"empty command"}'
+  exit 0
+fi
+
+ESC=$(printf '\033')
+export XQ_CMD="$cmd"
+export TERM=dumb
+out=$(timeout -t 30 -s KILL sh -c '. /etc/profile >/dev/null 2>&1; eval "$XQ_CMD"' </dev/null 2>&1 \
+  | head -c 20000 \
+  | sed -e "s/${ESC}\[[0-9;]*[a-zA-Z]//g" -e "s/${ESC}[()][A-Z0-9]//g" -e "s/${ESC}//g")
+esc=$(printf '%s' "$out" | tr -d '\000-\011\013-\037\177' | awk '{ gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); printf "%s\\n", $0 }')
+printf '{"ok":true,"out":"%s"}' "$esc"

@@ -1,0 +1,148 @@
+#!/bin/sh
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+
+tok=${HTTP_AUTHORIZATION#Bearer }
+ok=0
+if [ -n "$tok" ]; then
+  c=$(curl -s -o /dev/null -m 8 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+  [ "$c" = "200" ] && ok=1
+fi
+if [ $ok -ne 1 ]; then
+  printf '{"ok":false,"code":401,"msg":"unauthorized"}'
+  exit 0
+fi
+
+BLOCKFILE=/data/monitor/blocked_clients
+REMARKFILE=/data/monitor/remarks.conf
+POLICYFILE=/data/monitor/policies.conf
+ACC=/data/monitor/acct
+touch "$BLOCKFILE" 2>/dev/null
+touch "$REMARKFILE" 2>/dev/null
+touch "$POLICYFILE" 2>/dev/null
+
+body=""
+if [ "$REQUEST_METHOD" = "POST" ]; then body=$(cat); fi
+param() {
+  v=$(printf '%s' "$body" | sed -n "s/.*$1=\([^&]*\).*/\1/p")
+  [ -z "$v" ] && v=$(printf '%s' "$QUERY_STRING" | sed -n "s/.*$1=\([^&]*\).*/\1/p")
+  printf '%s' "$v"
+}
+urldec() { printf '%s' "$1" | sed -e 's/%20/ /g' -e 's/%2F/\//g' -e 's/%3A/:/g' -e 's/%3D/=/g' | sed 's/+/ /g'; }
+
+action=$(param action)
+ip=$(param ip)
+case "$ip" in *[!0-9.]*|"") ip="" ;; esac
+
+if [ "$action" = "block" ] && [ -n "$ip" ]; then
+  grep -qx "$ip" "$BLOCKFILE" 2>/dev/null || echo "$ip" >> "$BLOCKFILE"
+  iptables -C FORWARD -s "$ip" -m comment --comment xq-block -j DROP 2>/dev/null || iptables -I FORWARD 1 -s "$ip" -m comment --comment xq-block -j DROP
+  printf '{"ok":true,"ip":"%s","blocked":true}' "$ip"; exit 0
+fi
+if [ "$action" = "unblock" ] && [ -n "$ip" ]; then
+  grep -vx "$ip" "$BLOCKFILE" > /tmp/bc.tmp 2>/dev/null; cat /tmp/bc.tmp > "$BLOCKFILE" 2>/dev/null; rm -f /tmp/bc.tmp
+  while iptables -D FORWARD -s "$ip" -m comment --comment xq-block -j DROP 2>/dev/null; do :; done
+  printf '{"ok":true,"ip":"%s","blocked":false}' "$ip"; exit 0
+fi
+if [ "$action" = "remark" ] && [ -n "$ip" ]; then
+  name=$(urldec "$(param name)")
+  grep -v "^$ip|" "$REMARKFILE" > /tmp/rm.tmp 2>/dev/null
+  [ -n "$name" ] && echo "$ip|$name" >> /tmp/rm.tmp
+  cat /tmp/rm.tmp > "$REMARKFILE" 2>/dev/null; rm -f /tmp/rm.tmp
+  printf '{"ok":true}'; exit 0
+fi
+if [ "$action" = "policy" ] && [ -n "$ip" ]; then
+  start=$(urldec "$(param start)"); end=$(urldec "$(param end)")
+  grep -v "^$ip|" "$POLICYFILE" > /tmp/po.tmp 2>/dev/null
+  if [ -n "$start" ] && [ -n "$end" ]; then echo "$ip|$start|$end" >> /tmp/po.tmp; fi
+  cat /tmp/po.tmp > "$POLICYFILE" 2>/dev/null; rm -f /tmp/po.tmp
+  /data/monitor/policy.sh
+  printf '{"ok":true}'; exit 0
+fi
+
+if [ "$action" = "history" ]; then
+  printf '['
+  first=1
+  for f in $(ls -t "$ACC"/hist-*.tsv 2>/dev/null | head -7); do
+    d=$(echo "$f" | sed 's|.*/hist-||; s|\.tsv||')
+    s=$(awk '{u+=$2; d+=$3} END {printf "%d\t%d", u, d}' "$f")
+    if [ $first -eq 1 ]; then first=0; else printf ','; fi
+    printf '{"date":"%s","up":%s,"down":%s}' "$d" "$(printf '%s' "$s" | cut -f1)" "$(printf '%s' "$s" | cut -f2)"
+  done
+  printf ']'; exit 0
+fi
+
+# default: clients list
+/data/monitor/rate.sh 2>/dev/null
+TMPU="/tmp/cu.$$"
+TMPD="/tmp/cd.$"
+iptables -w 2 -L XQ_UP -v -x -n 2>/dev/null | awk 'NR > 2 && $3 == "RETURN" { print $8, $2 }' > "$TMPU"
+iptables -w 2 -L XQ_DOWN -v -x -n 2>/dev/null | awk 'NR > 2 && $3 == "RETURN" { print $9, $2 }' > "$TMPD"
+awk -v bf="$BLOCKFILE" -v rf="$REMARKFILE" -v pf="$POLICYFILE" -v acc="$ACC" -v day="$(date +%Y-%m-%d)" -v lu="$TMPU" -v ld="$TMPD" '
+  BEGIN {
+    while ((getline l < bf) > 0) { gsub(/[ \r]/, "", l); if (l != "") blocked[l] = 1 }
+    while ((getline l < rf) > 0) { split(l, a, "|"); if (a[1] != "") remark[a[1]] = a[2] }
+    while ((getline l < pf) > 0) { split(l, a, "|"); if (a[1] != "") pol[a[1]] = a[2] "|" a[3] }
+    n = 0
+  }
+  FILENAME == "/tmp/dhcp.leases" {
+    if (NF >= 4) {
+      ip = $3
+      if (!(ip in seen)) { seen[ip] = 1; order[++n] = ip }
+      M[ip] = $2; H[ip] = ($4 == "*" ? "" : $4)
+    }
+    next
+  }
+  FILENAME == "/proc/net/arp" {
+    if (FNR > 1 && $4 != "00:00:00:00:00:00" && $1 ~ /^[0-9]+\./) {
+      ip = $1
+      if (!(ip in seen)) { seen[ip] = 1; order[++n] = ip; M[ip] = $4; H[ip] = "" }
+      if ($3 == "0x2") online[ip] = 1
+    }
+    next
+  }
+  END {
+    while ((getline l < (acc "/cur.tsv")) > 0) { split(l, c, "\t"); cur_up[c[1]] = c[2]; cur_dn[c[1]] = c[3] }
+    while ((getline l < (acc "/base-" day ".tsv")) > 0) { split(l, b, "\t"); base_up[b[1]] = b[2]; base_dn[b[1]] = b[3] }
+    while ((getline l < (acc "/rate.tsv")) > 0) { split(l, r, "\t"); rt_up[r[1]] = r[2]; rt_dn[r[1]] = r[3]; tt_up[r[1]] = r[4]; tt_dn[r[1]] = r[5] }
+    while ((getline l < (acc "/flow-" day ".tsv")) > 0) { split(l, f, "\t"); if (f[3] != "") { fu[f[3]] += f[4]; fd[f[3]] += f[5] } }
+    while ((getline l < (acc "/last.tsv")) > 0) { split(l, q, "\t"); last_up[q[1]] = q[2]; last_dn[q[1]] = q[3] }
+    while ((getline l < "/data/monitor/devmodels.tsv") > 0) {
+      split(l, dm, "|")
+      if (dm[1] != "" && dm[2] != "") {
+        mk = toupper(dm[1])
+        v6model[mk] = dm[2]; v6name[mk] = dm[3]; v6cat[mk] = dm[4]
+        v6brand[mk] = dm[5]; v6pid[mk] = dm[6]
+      }
+    }
+    while ((getline l < lu) > 0) { split(l, z, " "); if (z[1] != "") live_up[z[1]] = z[2] }
+    while ((getline l < ld) > 0) { split(l, z, " "); if (z[1] != "") live_dn[z[1]] = z[2] }
+    printf "["
+    first = 1
+    for (i = 1; i <= n; i++) {
+      ip = order[i]
+      if (ip == "" || ip == "0.0.0.0") continue
+      if (!first) printf ","
+      first = 0
+      host = H[ip]; gsub(/"/, "", host)
+      ru = remark[ip]; gsub(/"/, "", ru)
+      tu = (ip in fu ? fu[ip] : 0) + (((ip in live_up) && (ip in last_up)) ? (live_up[ip] - last_up[ip]) : 0)
+      td = (ip in fd ? fd[ip] : 0) + (((ip in live_dn) && (ip in last_dn)) ? (live_dn[ip] - last_dn[ip]) : 0)
+      if (tu < 0) tu = 0
+      if (td < 0) td = 0
+      printf "{\"ip\":\"%s\",\"mac\":\"%s\",\"host\":\"%s\",\"remark\":\"%s\",\"online\":%s,\"blocked\":%s,\"policy\":\"%s\",\"today_up\":%d,\"today_down\":%d,\"rate_up\":%d,\"rate_down\":%d,\"total_up\":%d,\"total_down\":%d,\"model\":\"%s\",\"pname\":\"%s\",\"pcat\":\"%s\",\"pbrand\":\"%s\",\"ppid\":\"%s\",\"dicon\":\"%s\"}", ip, M[ip], host, ru, (ip in online ? "true" : "false"), (ip in blocked ? "true" : "false"), pol[ip], tu, td, (ip in rt_up ? rt_up[ip] : 0), (ip in rt_dn ? rt_dn[ip] : 0), (ip in tt_up ? tt_up[ip] : 0), (ip in tt_dn ? tt_dn[ip] : 0), (toupper(M[ip]) in v6model ? v6model[toupper(M[ip])] : ""), (toupper(M[ip]) in v6name ? v6name[toupper(M[ip])] : ""), (toupper(M[ip]) in v6cat ? v6cat[toupper(M[ip])] : ""), (toupper(M[ip]) in v6brand ? v6brand[toupper(M[ip])] : ""), (toupper(M[ip]) in v6pid ? v6pid[toupper(M[ip])] : ""), (toupper(M[ip]) in v6model ? v6model[toupper(M[ip])] : "")
+    }
+    printf "]"
+  }' /tmp/dhcp.leases /proc/net/arp
+rm -f "$TMPU" "$TMPD"

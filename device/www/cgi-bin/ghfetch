@@ -1,0 +1,69 @@
+#!/bin/sh
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+
+U=$(printf '%s' "$QUERY_STRING" | sed -n 's/^u=//p')
+case "$U" in
+  http://*|https://*) ;;
+  *) printf 'Content-Type: text/plain\r\n\r\n'; printf 'bad url'; exit 0 ;;
+esac
+case "$U" in
+  *github.com*|*githubusercontent.com*|*github.io*) ;;
+  *) printf 'Content-Type: text/plain\r\n\r\n'; printf 'only github urls'; exit 0 ;;
+esac
+
+F=/data/monitor/ghmirrors.tsv
+LIST=/tmp/ghm.list
+if [ -s "$F" ]; then
+  awk -F'\t' '$3 != "99999" && $3 != "" { print $1 }' "$F" > "$LIST"
+else
+  : > "$LIST"
+fi
+printf 'https://gh-proxy.com\nhttps://ghfast.top\nhttps://ghproxy.net\n' >> "$LIST"
+
+# 1) 先用 HEAD 找能给出非 HTML 内容类型的镜像，然后流式输出
+while read -r m; do
+  [ -z "$m" ] && continue
+  ct=$(curl -sIL -m 10 --max-filesize 20971520 -o /dev/null -w '%{content_type}' "$m/$U" 2>/dev/null)
+  case "$ct" in
+    ""|*text/html*) continue ;;
+  esac
+  printf 'Content-Type: %s\r\n' "$ct"
+  printf 'X-GH-Mirror: %s\r\n' "$m"
+  printf 'Cache-Control: no-store\r\n'
+  printf '\r\n'
+  curl -sL -m 900 --max-filesize 20971520 "$m/$U" 2>/dev/null
+  exit 0
+done < "$LIST"
+
+# 2) HEAD 都不可用时，退化为缓冲下载（限制 20MB，避免占满内存）
+BODY=/tmp/ghf.body
+while read -r m; do
+  [ -z "$m" ] && continue
+  code=$(curl -sL -m 300 --max-filesize 20971520 -o "$BODY" -w '%{http_code}' "$m/$U" 2>/dev/null)
+  sz=$(wc -c < "$BODY" 2>/dev/null)
+  [ -z "$sz" ] && sz=0
+  ishtml=0
+  if [ -s "$BODY" ] && head -c 200 "$BODY" | grep -qi '<html\|<!doctype' 2>/dev/null; then ishtml=1; fi
+  if [ "$code" = "200" ] && [ "$sz" -gt 0 ] && [ "$ishtml" = "0" ] && [ "$sz" -lt 20971520 ]; then
+    ct=$(curl -sIL -m 6 -o /dev/null -w '%{content_type}' "$m/$U" 2>/dev/null)
+    [ -z "$ct" ] && ct=application/octet-stream
+    printf 'Content-Type: %s\r\n' "$ct"
+    printf 'Content-Length: %s\r\n' "$sz"
+    printf 'X-GH-Mirror: %s\r\n' "$m"
+    printf '\r\n'
+    cat "$BODY"
+    rm -f "$BODY"
+    exit 0
+  fi
+done < "$LIST"
+rm -f "$BODY"
+printf 'Content-Type: text/plain\r\n\r\n'
+printf 'all mirrors failed'

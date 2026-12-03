@@ -1,0 +1,302 @@
+# 踩坑记录（Troubleshooting）
+
+这个项目的每一行都对应一个真实故障。下面按"症状 → 原因 → 解法"排列，方便你少走弯路。
+
+---
+
+## BusyBox 环境
+
+### `find: unrecognized: -mtime`
+
+**症状**：清理脚本跑了但文件一个没删，日积月累把 `/data` 撑满。
+
+**原因**：小米固件的 BusyBox 1.25.1 编译时没开 `-mtime`。`find -mtime +14 -delete 2>/dev/null` 静默失败，没人看返回值。
+
+**解法**：按**文件名日期序**裁剪，不要依赖 `-mtime`。
+
+```sh
+prune_keep() {
+    n=$(ls $DIR/$1 2>/dev/null | wc -l)
+    [ "$n" -le "$2" ] && return 0
+    ls $DIR/$1 2>/dev/null | sort | head -n $((n - $2)) | while read -r f; do
+        rm -f "$DIR/$f"
+    done
+}
+prune_keep 'flow-*.tsv' 14
+```
+
+前提是文件名里带 ISO 日期（`flow-2026-12-03.tsv`），字典序即时间序。
+
+### `nohup: not found`
+
+**症状**：CGI 里想后台跑长任务，返回 200 但任务没跑。
+
+**原因**：BusyBox 没有 `nohup`，也没有 `setsid`、`disown`。（`start-stop-daemon` 有，但需要指定 pidfile，不适合 CGI。）
+
+**解法**：用双括号子 shell，实测在 CGI 父进程退出后子进程存活：
+
+```sh
+( /data/monitor/backup.sh run >/tmp/backup.log 2>&1 & )
+```
+
+### `sed -i` 的行为差异
+
+BusyBox 的 `sed -i` 不支持 `-i.bak` 后缀，也不支持 GNU 的 `--follow-symlinks`。改软链目标时要注意：`sed -i` 会**替换软链本身为普通文件**，而不是修改目标。
+
+解法：先 `readlink -f` 解析真实路径再改。
+
+### 没有 `jq`
+
+所有 JSON 拼装与解析都手写。解析用 `sed -n 's/.*"key":"\([^"]*\)".*/\1/p'`，拼装时记得转义 `"` 和 `\`。
+
+中文 URL 编码用 `lua -e`（BusyBox 自带 lua 5.1.5）：
+
+```sh
+urlenc() {
+    printf '%s' "$1" | lua -e '
+        local s = io.read("*a")
+        for c in s:gmatch(".") do
+            if c:match("[%w%-%._~]") then io.write(c) else io.write(string.format("%%%02X", c:byte())) end
+        end'
+}
+```
+
+---
+
+## uhttpd / CGI
+
+### 大文件上传被掐断
+
+**症状**：上传 170 MB 的周备，到 60 秒左右连接断掉，包不完整。
+
+**原因**：uhttpd 默认 `script_timeout=60`。虽然下载不受限（实测 170 MB / 113 秒成功），但 CGI 处理时间超 60 秒会被杀。
+
+**解法**：启动参数加长超时。
+
+```sh
+uhttpd -p 0.0.0.0:9002 -h /data/monitor/www -x /cgi-bin -I index.html -t 600 -n 4 -N 128
+```
+
+`-t 600` = script_timeout 600 秒，`-n 4` = 4 个 worker，`-N 128` = 每连接最多 128 个请求。
+
+### CGI 收不到 POST 请求体
+
+**症状**：`cat` 读到 0 字节，`CONTENT_LENGTH` 却是正确的。
+
+**原因**（多数情况是自己的 bug）：CGI 顶部有一行 `QS=$(cat)` 在分支判断之前执行，把请求体提前消耗光了。
+
+**解法**：先读 `QUERY_STRING` 判断 action，**只在不涉及上传的分支才 `cat`**。
+
+```sh
+act=$(printf '%s' "${QUERY_STRING:-}" | sed -n 's/.*action=\([^&]*\).*/\1/p')
+case "$act" in
+    upload) ;;                 # 不给 cat，留给 dd 流式读
+    *) QS=$(cat) ;;
+esac
+```
+
+### 401 响应没有 CORS 头，前端拿不到错误信息
+
+**症状**：浏览器里只看到 `TypeError: Failed to fetch`，不知道是 401。
+
+**解法**：401 分支也要输出完整 CORS 头 + `Status: 401 Unauthorized`：
+
+```sh
+printf 'Status: 401 Unauthorized\r\n'
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: authorization,content-type\r\n'
+printf 'Access-Control-Allow-Methods: GET,POST,OPTIONS\r\n'
+printf 'Content-Type: application/json; charset=utf-8\r\n\r\n'
+printf '{"ok":false,"code":401}\n'
+```
+
+### 大包上传时响应头漏进正文
+
+**症状**：前端 `JSON.parse` 报错，返回内容开头是 `Content-Type: application/json`。
+
+**原因**：CGI 在大文件流式读取前先 `printf` 了响应头，但 stdout 缓冲导致头被正文挤乱（尤其在有其他输出时）。
+
+**解法**：上传分支不要自己发头，只输出纯 JSON，让外层统一发。
+
+---
+
+## 文件与软链
+
+### 面板图标 404、Clash 页签空白
+
+**症状**：面板能开，但图标全裂、Clash 页签白屏。
+
+**原因**：`/data` 只有 21 MB，图标库（7.3 MB）与 zash（5.3 MB）被迁到 U 盘，`www/icons` 等是软链。U 盘没挂载或目录被删，软链就断了。
+
+**解法**：`ensure.sh` 已有守卫（软链缺失时重建），但 U 盘本身没插就无解。检查：
+
+```sh
+ls -l /data/monitor/www/icons      # 应指向 $USB/panel/icons
+ls /mnt/usb-*/panel/icons | head   # 目标是否存在
+```
+
+### 软链上的写入跑到 U 盘
+
+这是预期行为（`www/icons` 是软链）。但要注意：某些 CGI 用 `sed -i` 改 `www/` 下的文件时，会把这个软链替换成真文件。改完要检查 `[ -L ]`。
+
+### `tar` 打包时软链变成空文件
+
+BusyBox `tar` 默认保存软链本身（不是跟随）。恢复后要重建。`restore.sh` 的 `fix_links` 阶段专门做这件事。
+
+---
+
+## 空间
+
+### `/data` 只剩几百 KB
+
+`/data` 是 `ubi1:cfg`，只有 **21,100 KB**。占用大头：
+
+| 目录 | 大小 | 能否迁走 |
+| --- | --- | --- |
+| `/data/ShellCrash` | 6.8 MB | 可（但第三方依赖路径） |
+| `/data/etc/config` | 4 MB | 否（预分配 ext4 卷） |
+| `/data/monitor` | 3.3 MB | 部分（v2 可瘦身） |
+| `/data/userdisk` | 2.3 MB | 可 |
+| `/data/logDB` | 0.8 MB | 可 |
+
+唯一安全的大动作：把 `www/icons`、`www/zash` 迁到 U 盘并软链（本项目已做，`/data` 从 3.8 MB 降到 152 KB 空余）。
+
+**不要用 `find -mtime` 做清理**（见上）。
+
+### 备份说"空间不足"但 `/data` 明明是空的
+
+旧版用 tar 包体积 ×3 估算解包后占用，tar 会高估 60%（23 MB vs 实测 14 MB），在 21 MB 的 `/data` 上直接误判。
+
+**解法**：用 `du -sk` 实测原机占用写进 `meta.json` 的 `raw_kb`，恢复时按 `raw_kb × 1.15` 判断。
+
+---
+
+## 网络与协议
+
+### WebDAV 上传后文件名变成 `%E6%81%A2%E5%A4%8D...`
+
+**原因**：飞牛/群晖的 WebDAV 服务不解码 URL 里的 UTF-8 文件名。
+
+**解法**：远端用 ASCII 文件名，本地映射。
+
+```sh
+remote_name() {
+    case "$1" in
+        恢复说明.txt) echo "RESTORE-README.txt" ;;
+        *) echo "$1" ;;
+    esac
+}
+```
+
+### FTP 写入根目录报 `533 Not Allow`
+
+FTP 账号通常只能写**共享目录内**，不能写 `/`。用 `curl --ftp-create-dirs -T` 并指定完整目标路径。
+
+### SMB 用不了
+
+小米固件**没有 `smbclient`，也没有 cifs 内核模块**（`grep cifs /proc/filesystems` 为空）。想连 NAS 只能用 WebDAV（5005）或 FTP（21）。
+
+### `/etc` 重启后配置没了
+
+`/etc` 是 ramfs，重启即失。持久化靠：
+
+- `/data/ssh_persist/init.sh`（每分钟 cron 重打 SSH 与 dropbear）
+- `/data/etc/config`（ext4 卷，挂到 `/etc/config`）
+- firewall 的 include 脚本
+- **cron 本身**在 `/etc/crontabs/root` —— 这个文件在 `ubi1:cfg` 上，是持久的
+
+所以：**任何开机要做的事，写成 `ensure.sh` 的一步，靠 cron 拉起来**，不要指望 `rc.local` 或 `init.d`。
+
+---
+
+## Docker
+
+### 没有原厂 Docker 怎么办
+
+小米原厂 `mi_docker` 提供的目录结构：
+
+```
+$USB/mi_docker/
+├─ docker-binaries/   docker dockerd containerd runc ctr ...
+├─ lib/docker/        data-root（镜像、容器层）
+└─ system/            init.d_mi_docker、config_mi_docker、daemon.json
+```
+
+其他 OpenWrt 可以：
+
+```sh
+opkg update && opkg install dockerd
+/etc/init.d/dockerd enable && /etc/init.d/dockerd start
+```
+
+然后 `ln -s /usr/bin/docker $USB/mi_docker/docker-binaries/docker` 之类，或改 `ensure.sh` 里的 `D` 变量。
+
+### `docker inspect` 输出以 `[` 开头
+
+所有 `docker inspect <name>` 返回的是**数组**（因为 name 可能匹配多个）。解析时要先剥掉外层 `[` `]`，或按"以 `{` 或 `[` 开头"都算合法 JSON。
+
+### 容器重启后不自动起来
+
+`--restart always` 只在 dockerd 起来后生效。**dockerd 本身**靠 `/etc/rc.d/S99mi_docker`。如果 `mi_docker` 服务没启用，容器永远起不来。
+
+---
+
+## 前端
+
+### 改了页面但浏览器还是旧界面
+
+前端 `index.html` 引用的是带 hash 的 bundle（`index-XXXX.js`）。如果只推了 JS 没推 `index.html`，页面会去请求一个已删除的旧 bundle → **403**。
+
+**部署规则**：`index.html` 与 `assets/` 必须同批推送，推完立刻验证：
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9002/
+reference=$(grep -o 'assets/index-[^"]*' /data/monitor/v2/index.html)
+for f in $reference; do curl -s -o /dev/null -w "$f %{http_code}\n" "http://127.0.0.1:9002/$f"; done
+```
+
+### `ensure.sh` 每次都在改容器里的 index.html
+
+那是"前端自愈"：比较 `/data/monitor/v2/index.html` 与容器内 `static/index.html` 的 md5，不一致就重做 `docker cp`。如果你手工改过容器内文件，会被覆盖回去 —— 改源文件，别改容器。
+
+---
+
+## 编码
+
+### 用 PowerShell 改 UTF-8 文件后中文变乱码
+
+**症状**：`# 前端自愈` 变成 `# 鍓嶇鑷剤`，部分字变 `?`。
+
+**原因**：`(Get-Content -Raw).Replace(...) | Set-Content -Encoding utf8` 会按系统 ANSI（中文 Windows 上是 GBK）解码 UTF-8 源文件，再以 UTF-8 写回 —— 双重编码。
+
+**解法**：不要用 PowerShell 改含中文的源文件。用 VS Code / 编辑器，或：
+
+```powershell
+$t = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)
+[IO.File]::WriteAllText($path, $t, (New-Object Text.UTF8Encoding($false)))
+```
+
+同理，**在 PowerShell 里 `Get-Content` 查看 UTF-8 文件会显示成乱码**，那是显示问题，文件本身可能是好的。要看真实内容用 `[IO.File]::ReadAllText(..., UTF8)`。
+
+---
+
+## 通知
+
+### pushplus 返回 `code:905 未实名认证`
+
+pushplus 新账号必须先在 <https://verify.pushplus.plus> 完成实名（微信内，姓名+身份证，秒过）才能发消息。token 本身没问题。
+
+不想实名可以换：
+
+- WxPusher（关注公众号即可）
+- 企业微信群机器人（`wecom`，只需 webhook key）
+
+### pushplus 返回 `code:903 无效的用户token`
+
+token 抄错，或复制时带了空格。`notify.conf` 里 `TOKEN=` 后面直接跟 32 位字符串，不要引号。
+
+### 通知发不出去但没报错
+
+旧版 `notify.sh` 只要 curl 成功就报成功，忽略了服务商返回的错误码。现在按各家成功码判定：pushplus `"code":200`、serverchan `"code":0`、wxpusher `"code":1000`、wecom `"errcode":0`。
+
+排查：`sh /data/monitor/notify.sh --test`，看 `notify.log` 里的 `resp=`。

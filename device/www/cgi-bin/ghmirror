@@ -1,0 +1,118 @@
+#!/bin/sh
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+
+tok="$HTTP_AUTHORIZATION"
+tok=$(printf '%s' "$tok" | sed 's/^Bearer //')
+AUTH=/tmp/xq_live.auth
+now=$(date +%s)
+ok=0
+if [ -f "$AUTH" ]; then
+  ats=$(cut -f1 "$AUTH" 2>/dev/null)
+  atok=$(cut -f2 "$AUTH" 2>/dev/null)
+  if [ "$atok" = "$tok" ] && [ -n "$ats" ] && [ $((now - ats)) -lt 300 ]; then ok=1; fi
+fi
+if [ $ok -ne 1 ]; then
+  if [ -n "$tok" ]; then
+    c=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+    if [ "$c" = "200" ]; then ok=1; printf '%s\t%s\n' "$now" "$tok" > "$AUTH"; fi
+  fi
+fi
+if [ $ok -ne 1 ]; then printf '{"ok":false,"code":401}'; exit 0; fi
+
+F=/data/monitor/ghmirrors.tsv
+touch "$F" 2>/dev/null
+action=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*action=\([a-z]*\).*/\1/p')
+TESTURL="https://raw.githubusercontent.com/octocat/Hello-World/master/README"
+TMPF=/tmp/ghm.body
+
+probe() {
+  u="$1"
+  out=$(curl -s -o "$TMPF" -m 6 -w '%{http_code}:%{time_total}' "$u/$TESTURL" 2>/dev/null)
+  code=$(printf '%s' "$out" | cut -d: -f1)
+  tt=$(printf '%s' "$out" | cut -d: -f2)
+  sz=$(wc -c < "$TMPF" 2>/dev/null)
+  [ -z "$code" ] && code=000
+  [ -z "$sz" ] && sz=0
+  ishtml=0
+  if [ -s "$TMPF" ] && grep -qi '<html\|<!doctype' "$TMPF" 2>/dev/null; then ishtml=1; fi
+  rm -f "$TMPF"
+  ms=$(awk -v t="$tt" 'BEGIN{printf "%d", t*1000}')
+  if [ "$code" = "200" ] && [ "$sz" -gt 0 ] && [ "$ishtml" = "0" ]; then
+    printf '%s' "$ms"
+  else
+    printf '99999'
+  fi
+}
+
+if [ "$action" = "test" ]; then
+  : > "$F.new"
+  while IFS="$(printf '\t')" read -r url name ms; do
+    [ -z "$url" ] && continue
+    m=$(probe "$url")
+    printf '%s\t%s\t%s\n' "$url" "$name" "$m" >> "$F.new"
+  done < "$F"
+  mv -f "$F.new" "$F"
+fi
+
+if [ "$action" = "update" ]; then
+  C=/tmp/ghm.cand
+  : > "$C"
+  cut -f1 "$F" 2>/dev/null >> "$C"
+  cat >> "$C" <<'POOL'
+https://ghproxy.net
+https://ghfast.top
+https://mirror.ghproxy.com
+https://gh-proxy.com
+https://ghproxy.cc
+https://gh.llkk.cc
+https://ghps.cc
+https://hub.gitmirror.com
+https://ghproxy.cfd
+https://gh.7r3.cn
+https://gh.api.99988866.xyz
+https://github.moeyy.xyz
+https://ghproxy.cn
+https://gh-proxy.net
+POOL
+  for src in "https://raw.githubusercontent.com/hunshcn/gh-proxy/master/README.md" "https://ghproxy.link/"; do
+    curl -s -m 8 -A "Mozilla/5.0" "$src" 2>/dev/null | grep -oE 'https?://[a-zA-Z0-9._-]+' | grep -Ei 'ghproxy|ghfast|gh-proxy|ghps|gitmirror|ghp\.|hub\.' | sed 's#/$##' >> "$C"
+  done
+  sort -u "$C" > "$C.u"
+  : > "$F.new"
+  while read -r url; do
+    [ -z "$url" ] && continue
+    case "$url" in *github.com*|*githubusercontent*) continue ;; esac
+    m=$(probe "$url")
+    host=$(printf '%s' "$url" | sed 's#https\?://##; s#/.*##')
+    printf '%s\t%s\t%s\n' "$url" "$host" "$m" >> "$F.new"
+  done < "$C.u"
+  rm -f "$C" "$C.u"
+  if [ -s "$F.new" ]; then
+    sort -t "$(printf '\t')" -k3 -n "$F.new" > "$F.s"
+    mv -f "$F.s" "$F"
+  fi
+  rm -f "$F.new"
+fi
+
+printf '['
+first=1
+while IFS="$(printf '\t')" read -r url name ms; do
+  [ -z "$url" ] && continue
+  okflag=true
+  if [ "$ms" = "99999" ] || [ -z "$ms" ]; then okflag=false; ms=0; fi
+  if [ $first -eq 1 ]; then first=0; else printf ','; fi
+  printf '{"url":"%s","name":"%s","ms":%s,"ok":%s}' "$url" "$name" "$ms" "$okflag"
+done < "$F"
+printf ']'

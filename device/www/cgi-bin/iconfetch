@@ -1,0 +1,92 @@
+#!/bin/sh
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+
+tok=${HTTP_AUTHORIZATION#Bearer }
+AUTH=/tmp/xq_live.auth
+now=$(date +%s)
+ok=0
+if [ -f "$AUTH" ]; then
+  ats=$(cut -f1 "$AUTH" 2>/dev/null); atok=$(cut -f2 "$AUTH" 2>/dev/null)
+  if [ "$atok" = "$tok" ] && [ -n "$ats" ] && [ $((now - ats)) -lt 300 ]; then ok=1; fi
+fi
+if [ $ok -ne 1 ]; then
+  if [ -n "$tok" ]; then
+    c=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+    if [ "$c" = "200" ]; then ok=1; printf '%s\t%s\n' "$now" "$tok" > "$AUTH"; fi
+  fi
+fi
+if [ $ok -ne 1 ]; then printf '{"ok":false,"code":401}'; exit 0; fi
+
+APPS=/data/monitor/apps.tsv
+CUSTOM=/data/monitor/custom-apps.tsv
+touch "$CUSTOM" 2>/dev/null
+ICONS=/data/monitor/www/icons
+OKF=/data/monitor/icons_ok.txt
+FLAG=/data/monitor/icon_auto
+touch "$OKF" 2>/dev/null
+action=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*action=\([a-z]*\).*/\1/p')
+limit=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*limit=\([0-9]*\).*/\1/p')
+on=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*on=\([01]\).*/\1/p')
+[ -z "$limit" ] && limit=8
+[ "$limit" -gt 30 ] && limit=30
+
+total=$(cat "$APPS" "$CUSTOM" 2>/dev/null | wc -l)
+have=$(ls "$ICONS" 2>/dev/null | wc -l)
+
+if [ "$action" = "status" ]; then
+  auto=0; [ -f "$FLAG" ] && auto=1
+  printf '{"ok":true,"total":%s,"have":%s,"auto":%s}' "$total" "$have" "$auto"
+  exit 0
+fi
+
+if [ "$action" = "auto" ]; then
+  if [ "$on" = "1" ]; then touch "$FLAG"; else rm -f "$FLAG"; fi
+  auto=0; [ -f "$FLAG" ] && auto=1
+  printf '{"ok":true,"auto":%s}' "$auto"
+  exit 0
+fi
+
+if [ "$action" = "one" ]; then
+  id=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*id=\([^&]*\).*/\1/p')
+  if /data/monitor/ifetch.sh "$id" >/dev/null 2>&1; then
+    printf '{"ok":true,"id":"%s","fetched":true}' "$id"
+  else
+    printf '{"ok":true,"id":"%s","fetched":false}' "$id"
+  fi
+  exit 0
+fi
+
+# batch
+updated=0; failed=0; n=0
+for id in $(awk -F'|' '{print $1}' "$APPS" "$CUSTOM"); do
+  grep -qx "$id" "$OKF" 2>/dev/null && continue
+  if [ -f "$ICONS/$id.png" ]; then
+    case "$id" in
+      v*) if /data/monitor/ifetch.sh "$id" force >/dev/null 2>&1; then echo "$id" >> "$OKF"; updated=$((updated + 1)); else failed=$((failed + 1)); fi ;;
+      *) echo "$id" >> "$OKF" ;;
+    esac
+  else
+    if /data/monitor/ifetch.sh "$id" >/dev/null 2>&1; then echo "$id" >> "$OKF"; updated=$((updated + 1)); else failed=$((failed + 1)); fi
+  fi
+  n=$((n + 1))
+  [ $n -ge "$limit" ] && break
+  sleep 0.4
+done
+remaining=0
+for id in $(awk -F'|' '{print $1}' "$APPS" "$CUSTOM"); do
+  grep -qx "$id" "$OKF" 2>/dev/null || remaining=$((remaining + 1))
+done
+have=$(ls "$ICONS" 2>/dev/null | wc -l)
+printf '{"ok":true,"updated":%s,"failed":%s,"remaining":%s,"have":%s,"total":%s}' "$updated" "$failed" "$remaining" "$have" "$total"

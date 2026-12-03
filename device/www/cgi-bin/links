@@ -1,0 +1,70 @@
+#!/bin/sh
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+
+tok=${HTTP_AUTHORIZATION#Bearer }
+AUTH=/tmp/xq_live.auth
+now=$(date +%s)
+ok=0
+if [ -f "$AUTH" ]; then
+  ats=$(cut -f1 "$AUTH" 2>/dev/null); atok=$(cut -f2 "$AUTH" 2>/dev/null)
+  if [ "$atok" = "$tok" ] && [ -n "$ats" ] && [ $((now - ats)) -lt 300 ]; then ok=1; fi
+fi
+if [ $ok -ne 1 ]; then
+  if [ -n "$tok" ]; then
+    c=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+    if [ "$c" = "200" ]; then ok=1; printf '%s\t%s\n' "$now" "$tok" > "$AUTH"; fi
+  fi
+fi
+if [ $ok -ne 1 ]; then printf '{"ok":false,"code":401}'; exit 0; fi
+
+LINKS=/data/monitor/links.tsv
+touch "$LINKS" 2>/dev/null
+action=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*action=\([a-z]*\).*/\1/p')
+key=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*[?&]key=\([^&]*\).*/\1/p')
+b64=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*[?&]url_b64=\([^&]*\).*/\1/p')
+case "$key" in *[!A-Za-z0-9._-]*) key="" ;; esac
+
+if [ "$action" = "set" ] && [ -n "$key" ] && [ -n "$b64" ]; then
+  url=$(printf '%s' "$b64" | base64 -d 2>/dev/null)
+  case "$url" in
+    http://*|https://*) ;;
+    *) url="" ;;
+  esac
+  if [ -n "$url" ]; then
+    grep -v "^$key|" "$LINKS" > /tmp/links.$$ 2>/dev/null
+    printf '%s|%s\n' "$key" "$url" >> /tmp/links.$$
+    mv /tmp/links.$ "$LINKS"
+  fi
+  echo '{"ok":true}'
+  exit 0
+fi
+
+if [ "$action" = "del" ] && [ -n "$key" ]; then
+  grep -v "^$key|" "$LINKS" > /tmp/links.$$ 2>/dev/null
+  mv /tmp/links.$$ "$LINKS"
+  echo '{"ok":true}'
+  exit 0
+fi
+
+printf '{"ok":true,"links":{'
+first=1
+while IFS='|' read -r k v; do
+  [ -z "$k" ] && continue
+  [ -z "$v" ] && continue
+  [ $first -eq 0 ] && printf ','
+  printf '"%s":"%s"' "$k" "$v"
+  first=0
+done < "$LINKS"
+printf '}}'

@@ -1,0 +1,42 @@
+#!/bin/sh
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+tok=${HTTP_AUTHORIZATION#Bearer }
+ok=0
+if [ -n "$tok" ]; then
+  c=$(curl -s -o /dev/null -m 8 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+  [ "$c" = "200" ] && ok=1
+fi
+if [ $ok -ne 1 ]; then
+  printf '{"error":"unauthorized"}'
+  exit 0
+fi
+getp() { printf '%s' "$QUERY_STRING" | sed -n "s/.*$1=\([^&]*\).*/\1/p"; }
+ip=$(getp ip)
+q=$(getp q)
+lim=$(getp limit)
+case "$ip" in *[!0-9.]*) ip="" ;; esac
+q=$(printf '%s' "$q" | tr -cd 'A-Za-z0-9._-')
+case "$lim" in ""|*[!0-9]*) lim=200 ;; esac
+[ "$lim" -gt 2000 ] && lim=2000
+if [ -n "$q" ]; then
+  search="$q"
+else
+  search="$ip"
+fi
+if [ -z "$search" ]; then
+  curl -s -m 30 -H "Authorization: Basic $(cat /data/monitor/agh.auth 2>/dev/null)" "http://127.0.0.1:3000/control/querylog?limit=$lim"
+else
+  curl -s -m 30 -H "Authorization: Basic $(cat /data/monitor/agh.auth 2>/dev/null)" "http://127.0.0.1:3000/control/querylog?limit=$lim&search=$search"
+fi

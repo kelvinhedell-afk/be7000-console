@@ -1,0 +1,1485 @@
+<script setup>
+import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch } from 'vue'
+import { enqueue, dropPending } from '../queue'
+
+const HOST = location.hostname
+const CGI = 'http://' + HOST + ':9002/cgi-bin'
+const ICON = 'http://' + HOST + ':9002/icons/'
+const token = () => localStorage.getItem('sd_token') || ''
+
+const tab = ref('board')
+const clients = ref([])
+const samples = ref([])
+const metrics = ref(null)
+const rows = ref([])
+const auditPage = ref(1)
+const flow = ref(null)
+const policies = ref([])
+const apps = ref([])
+const appQuery = ref('')
+const saving = ref(false)
+const toast = ref('')
+const form = ref({ name: '', type: 'block', users: [], apps: [], sites: '', start: '00:00', end: '23:59', days: [] })
+const conn = ref(null)
+const wan = ref(null)
+const actRows = ref([])
+const appsIdx = ref([])
+const devQuery = ref('')
+const devDetail = ref(null)
+const devNames = ref({})
+const remarks = ref({})
+const appByIp = ref({})
+const newApp = ref({ name: '', pkg: '', domains: '' })
+const iconStatus = ref(null)
+const iconSrc = ref({})
+const scanSrc = ref('yyb')
+const scanMode = ref('hot')
+const scanQ = ref('')
+const scanItems = ref([])
+const scanSel = ref({})
+const scanBusy = ref(false)
+const scanMsg = ref('')
+const iconBusy = ref('')
+const loadingRows = ref(false)
+const inflight = {}
+const isPhone = ref(false)
+const LOCK_TTL = 15000
+function begin(k) {
+  const t = inflight[k]
+  if (t && Date.now() - t < LOCK_TTL) return false
+  inflight[k] = Date.now()
+  return true
+}
+function end(k) { inflight[k] = 0 }
+function resetLocks() { for (const k of Object.keys(inflight)) inflight[k] = 0 }
+const error = ref('')
+
+const fIp = ref('')
+const fQ = ref('')
+const fStatus = ref('all')
+
+let timer = null
+const timers = []
+let prev = null
+
+async function cgi(path, ms, method, body) {
+  const limit = ms || 15000
+  const ctl = new AbortController()
+  let hardTimer
+  const hard = new Promise((_, reject) => {
+    hardTimer = setTimeout(() => { try { ctl.abort() } catch (e) { } reject(new Error('timeout')) }, limit)
+  })
+  try {
+    const opt = { method: method || 'GET', headers: { Authorization: token() }, cache: 'no-store', signal: ctl.signal }
+    if (body) {
+      opt.headers = { ...opt.headers, 'Content-Type': 'application/x-www-form-urlencoded' }
+      opt.body = body
+    }
+    const req = fetch(CGI + path, opt)
+      .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
+    return await Promise.race([req, hard])
+  } finally { clearTimeout(hardTimer) }
+}
+// uhttpd 串行处理 CGI，这里也用串行队列，避免并发排队导致超时
+function qcg(path, ms, method, body) {
+  const key = (path + '|' + (body || '')).replace(/[?&]t=\d+/, '')
+  return enqueue(key, () => cgi(path, ms, method, body))
+}
+
+
+const online = computed(() => clients.value.filter(c => c.online).length)
+const blocked = computed(() => clients.value.filter(c => c.blocked).length)
+const todayDown = computed(() => wan.value ? wan.value.rx : clients.value.reduce((s, c) => s + (c.today_down || 0), 0))
+const todayUp = computed(() => wan.value ? wan.value.tx : clients.value.reduce((s, c) => s + (c.today_up || 0), 0))
+const lastSample = computed(() => samples.value[samples.value.length - 1] || [0, 0])
+const topDevices = computed(() => clients.value.slice().sort((a, b) => (b.today_up + b.today_down) - (a.today_up + a.today_down)).slice(0, 6))
+
+function bytes(n) {
+  n = Number(n) || 0
+  if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB'
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB'
+  if (n >= 1024) return (n / 1024).toFixed(0) + ' KB'
+  return n + ' B'
+}
+function rate(n) {
+  n = Number(n) || 0
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB/s'
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB/s'
+  return Math.round(n) + ' B/s'
+}
+function name(c) {
+  const mac = (c.mac || '').toUpperCase()
+  // 优先级：人工备注 > 米家产品库自动命名 > 米家设备名 > 接口 remark > DHCP > IP
+  return remarks.value[mac] || c.pname || devNames.value[mac] || c.remark || c.host || c.ip
+}
+const CATICON = {
+  '手机': 'M7 3h10v18H7zM10 5h4M11 18h2',
+  '电脑': 'M3 5h18v11H3zM8 20h8M12 16v4',
+  '摄像头': 'M4 8h11v8H4zM15 11l5-3v8l-5-3',
+  '智能家居': 'M6 10a6 6 0 1112 0c0 4-6 10-6 10S6 14 6 10zM12 7v3',
+  '路由器': 'M4 14h16v5H4zM7 14V9m10 5V9M12 14V7',
+  '其他': 'M4 6h16v12H4zM9 20h6'
+}
+function catIcon(c) {
+  const t = devType(c)
+  return CATICON[t] || CATICON['其他']
+}
+function iconOf(c) {
+  const mac = (c.mac || '').toUpperCase()
+  if (customIcons.value[mac]) return customIcons.value[mac]
+  if (c.model) return ICONBASE + 'devicons/' + c.model + '.png'
+  return ''
+}
+function devMeta(c) {
+  const bits = []
+  if (c.pcat) bits.push(c.pcat)
+  if (c.pbrand) bits.push(c.pbrand)
+  if (c.model) bits.push(c.model)
+  return bits.join(' · ')
+}
+
+function b64utf8(s) {
+  try { return btoa(unescape(encodeURIComponent(s))) } catch (e) { return '' }
+}
+
+const ICONSTORE = 'sd_custom_icons'
+function loadCustomIcons() {
+  try { customIcons.value = JSON.parse(localStorage.getItem(ICONSTORE) || '{}') } catch (e) { customIcons.value = {} }
+}
+function saveCustomIcons() {
+  try { localStorage.setItem(ICONSTORE, JSON.stringify(customIcons.value)) } catch (e) { }
+}
+async function loadIconLib() {
+  if (iconLibLoaded.value) return
+  try {
+    const d = await qcg('/devicon?action=list', 30000)
+    iconLib.value = (d && d.items) || []
+    iconLibLoaded.value = true
+  } catch (e) { }
+}
+
+const iconBrands = computed(() => {
+  const s = new Set(iconLib.value.map(i => i.b))
+  return Array.from(s).sort()
+})
+const iconFiltered = computed(() => {
+  const q = iconQuery.value.trim().toLowerCase()
+  const br = iconBrand.value
+  return iconLib.value.filter(i => {
+    if (br && i.b !== br) return false
+    if (!q) return true
+    return (i.n || '').toLowerCase().includes(q) || (i.b || '').toLowerCase().includes(q) || (i.f || '').includes(q)
+  })
+})
+
+async function openIconPicker(c) {
+  const mac = (c.mac || '').toUpperCase()
+  if (!mac) { error.value = '该设备没有 MAC，无法绑定图标'; return }
+  iconQuery.value = ''
+  iconBrand.value = ''
+  pickerTab.value = 'local'
+  iconPicker.value = { mac, name: name(c) }
+  loadIconLib()
+}
+
+async function loadMiotMeta() {
+  if (miotMeta.value.cats.length) return
+  try {
+    const d = await qcg('/mioticons?action=meta', 40000)
+    if (d && d.ok) miotMeta.value = { cats: d.cats || [], brands: d.brands || [], total: d.total || 0 }
+  } catch (e) { }
+}
+
+async function loadMiotItems() {
+  miotBusy.value = true
+  try {
+    const qs = new URLSearchParams({ action: 'list', page: String(miotPage.value), size: String(MIOT_PAGE_SIZE) })
+    if (miotCat.value) qs.set('cat', miotCat.value)
+    if (miotBrand.value) qs.set('brand', miotBrand.value)
+    if (miotQ.value.trim()) qs.set('q', miotQ.value.trim())
+    const d = await qcg('/mioticons?' + qs.toString(), 60000)
+    if (d && d.ok) {
+      miotItems.value = d.items || []
+      miotTotal.value = d.total || 0
+    }
+  } catch (e) {
+    error.value = '读取米家图标库失败：' + e.message
+  } finally { miotBusy.value = false }
+}
+
+function switchTab(t) {
+  pickerTab.value = t
+  if (t === 'miot' && !miotItems.value.length) { loadMiotMeta(); loadMiotItems() }
+}
+
+function miotFilterChanged() {
+  miotPage.value = 1
+  loadMiotItems()
+}
+
+function miotGoPage(d) {
+  const max = Math.max(1, Math.ceil(miotTotal.value / MIOT_PAGE_SIZE))
+  const np = Math.min(max, Math.max(1, miotPage.value + d))
+  if (np === miotPage.value) return
+  miotPage.value = np
+  loadMiotItems()
+}
+
+const miotPages = computed(() => Math.max(1, Math.ceil(miotTotal.value / MIOT_PAGE_SIZE)))
+
+function pickMiot(it) {
+  if (!iconPicker.value) return
+  const mac = iconPicker.value.mac
+  customIcons.value = { ...customIcons.value, [mac]: it.i }
+  saveCustomIcons()
+  iconPicker.value = null
+}
+
+function pickIcon(f) {
+  if (!iconPicker.value) return
+  const mac = iconPicker.value.mac
+  customIcons.value = { ...customIcons.value, [mac]: ICONBASE + 'icons-lib/' + f }
+  saveCustomIcons()
+  iconPicker.value = null
+}
+
+function clearIcon() {
+  if (!iconPicker.value) return
+  delete customIcons.value[iconPicker.value.mac]
+  customIcons.value = { ...customIcons.value }
+  saveCustomIcons()
+  iconPicker.value = null
+}
+
+async function setDeviceIcon(c) {
+  const mac = (c.mac || '').toUpperCase()
+  if (!mac) { error.value = '该设备没有 MAC，无法绑定图标'; return }
+  const cur = customIcons.value[mac] || ''
+  const v = window.prompt('图标地址（http/https 开头）或留空恢复默认\n\n当前：' + (cur || '（默认）'), cur)
+  if (v === null) return
+  const s = v.trim()
+  if (!s) { delete customIcons.value[mac]; saveCustomIcons(); return }
+  if (!/^https?:\/\//i.test(s) && !/^data:image\//i.test(s)) { error.value = '图标地址需以 http(s):// 或 data:image/ 开头'; return }
+  customIcons.value = { ...customIcons.value, [mac]: s }
+  saveCustomIcons()
+}
+
+async function loadRemarks() {
+  try { const d = await qcg('/remark', 10000); if (d && d.remarks) remarks.value = d.remarks } catch (e) { }
+}
+async function renameDevice(c) {
+  const cur = remarks.value[(c.mac || '').toUpperCase()] || name(c)
+  const v = window.prompt('设备名称（留空恢复米家名称）', cur)
+  if (v === null) return
+  try {
+    const body = 'mac=' + encodeURIComponent(c.mac || '') + '&name_b64=' + encodeURIComponent(b64utf8(v.trim()))
+    const r = await fetch(CGI + '/remark', { method: 'POST', headers: { Authorization: token(), 'Content-Type': 'application/x-www-form-urlencoded' }, body, cache: 'no-store' })
+    const d = await r.json()
+    if (d && d.remarks) remarks.value = d.remarks
+    error.value = ''
+  } catch (e) { error.value = '改名失败：' + e.message }
+}
+async function loadDevNames() {
+  try { const d = await qcg('/devnames', 10000); if (d && d.devices) devNames.value = d.devices } catch (e) { }
+}
+function isBlocked(e) { return (e.reason || '').indexOf('Filtered') === 0 || (e.rules && e.rules.length > 0) }
+function clock(t) { return (t || '').replace('T', ' ').slice(0, 19) }
+
+async function loadClients() {
+  if (!begin('clients')) return
+  try {
+    const d = await qcg('/clients?action=clients')
+    if (Array.isArray(d)) {
+      clients.value = d; error.value = ''
+      if (!Object.keys(orderMap.value).length) captureOrder()
+    }
+  } catch (e) { error.value = e.message } finally { end('clients') }
+}
+
+async function loadMetrics() {
+  if (!begin('metrics')) return
+  try {
+    const d = await qcg('/metrics?t=' + Date.now())
+    metrics.value = d
+    const w = d['pppoe-wan'] || d.eth3 || { rx: 0, tx: 0 }
+    const now = Date.now()
+    if (prev) {
+      const dt = (now - prev.t) / 1000
+      if (dt > 0 && dt < 10) {
+        samples.value.push([Math.max(0, (w.tx - prev.tx) / dt), Math.max(0, (w.rx - prev.rx) / dt)])
+        if (samples.value.length > 60) samples.value.shift()
+      }
+    }
+    prev = { t: now, tx: w.tx, rx: w.rx }
+  } catch (e) { } finally { end('metrics') }
+}
+
+async function loadAudit() {
+  auditPage.value = 1
+  loadingRows.value = true
+  error.value = ''
+  try {
+    let url = '/activity?limit=400'
+    if (fIp.value) url += '&ip=' + encodeURIComponent(fIp.value)
+    if (fQ.value) url += '&q=' + encodeURIComponent(fQ.value)
+    const d = await qcg(url)
+    rows.value = (d && d.data) || []
+  } catch (e) { error.value = e.message } finally { loadingRows.value = false }
+}
+
+async function loadFlow() {
+  try { flow.value = await qcg('/flow', 30000); error.value = '' } catch (e) { error.value = '流量数据加载失败：' + e.message }
+}
+
+const wanHours = computed(() => {
+  if (!wan.value || !wan.value.hours) return null
+  const up = wan.value.hours.tx || []
+  const down = wan.value.hours.rx || []
+  const maxHour = Math.max(1, ...up.map((v, i) => (v || 0) + (down[i] || 0)))
+  return { up, down, maxHour }
+})
+
+const flowHours = computed(() => {
+  if (wanHours.value) return wanHours.value
+  return flowAgg.value ? { up: flowAgg.value.hourUp, down: flowAgg.value.hourDn, maxHour: flowAgg.value.maxHour } : null
+})
+const flowDays = computed(() => {
+  if (wan.value) {
+    const list = (wan.value.daily || []).map(x => ({ day: x.d, total: (x.rx || 0) + (x.tx || 0) }))
+    const t = { day: wan.value.day, total: wan.value.rx + wan.value.tx }
+    const merged = list.filter(x => x.day !== t.day).concat([t]).slice(-7)
+    return { list: merged, max: Math.max(1, ...merged.map(x => x.total)) }
+  }
+  return flowAgg.value ? { list: flowAgg.value.days.map(d => ({ day: d.day, total: d.total })), max: flowAgg.value.maxDay } : null
+})
+
+const flowAgg = computed(() => {
+  const d = flow.value
+  if (!d) return null
+  const today = d.today
+  const hourUp = new Array(24).fill(0)
+  const hourDn = new Array(24).fill(0)
+  const perIp = {}
+  const peak = {}
+  const ip7 = {}
+  for (const r of (d.flow || [])) {
+    if (r[0] !== today) continue
+    const h = Number(r[1]) || 0
+    const up = Number(r[3]) || 0, dn = Number(r[4]) || 0
+    hourUp[h] += up; hourDn[h] += dn
+    perIp[r[2]] = (perIp[r[2]] || 0) + up + dn
+    const v = up + dn
+    if (!peak[r[2]] || v > peak[r[2]][1]) peak[r[2]] = [h, v]
+  }
+  const cur = d.cur || {}, last = d.last || {}
+  for (const ip of Object.keys(cur)) {
+    const c = cur[ip] || [0, 0], l = last[ip] || [0, 0]
+    perIp[ip] = (perIp[ip] || 0) + Math.max(0, c[0] - l[0]) + Math.max(0, c[1] - l[1])
+  }
+  for (const r of (d.hist || [])) { ip7[r[1]] = (ip7[r[1]] || 0) + Math.max(0, r[2] || 0) + Math.max(0, r[3] || 0) }
+  for (const ip of Object.keys(perIp)) ip7[ip] = (ip7[ip] || 0) + perIp[ip]
+  const dayMap = {}
+  for (const r of (d.hist || [])) dayMap[r[0]] = (dayMap[r[0]] || 0) + Math.max(0, r[2] || 0) + Math.max(0, r[3] || 0)
+  const todayTotal = Object.values(perIp).reduce((a, b) => a + b, 0)
+  dayMap[today] = todayTotal
+  const days = Object.keys(dayMap).sort().slice(-7).map(k => ({ day: k, total: dayMap[k] }))
+  const devices = Object.keys(perIp).map(ip => ({ ip, today: perIp[ip], week: ip7[ip] || perIp[ip], peak: peak[ip] ? peak[ip][0] : null }))
+    .sort((a, b) => b.today - a.today)
+  const maxHour = Math.max(1, ...hourUp.map((v, i) => v + hourDn[i]))
+  const maxDay = Math.max(1, ...days.map(x => x.total))
+  return { hourUp, hourDn, days, devices, maxHour, maxDay, todayTotal }
+})
+
+function deviceName(ip) {
+  const c = clients.value.find(x => x.ip === ip)
+  return c ? name(c) : ip
+}
+
+async function loadWan() {
+  if (!begin('wan')) return
+  try { wan.value = await qcg('/wan', 20000) } catch (e) { } finally { end('wan') }
+}
+
+async function loadBoardExtra() {
+  if (!begin('board')) return
+  try {
+    loadWan()
+    if (!clients.value.length) loadClients()
+    try { const d = await qcg('/conn', 5000); if (d) conn.value = d } catch (e) { }
+    if (!appsIdx.value.length) { try { const d = await qcg('/apps', 8000); if (Array.isArray(d)) appsIdx.value = d } catch (e) { } }
+    if (!inflight.act || Date.now() - inflight.act > 60000) {
+      inflight.act = Date.now()
+      try { const d = await qcg('/activity?limit=200', 10000); if (d && d.data) actRows.value = d.data } catch (e) { }
+    }
+  } finally { end('board') }
+}
+
+function devType(c) {
+  const h = ((c.host || '') + ' ' + (c.remark || '')).toLowerCase()
+  if (/iphone|oneplus|meizu|redmi|xiaomi|huawei|oppo|vivo|honor|pixel|phone|手机|ace/.test(h)) return '手机'
+  if (/pc|desktop|laptop|thinkpad|macbook|windows|电脑/.test(h)) return '电脑'
+  if (/camera|ipc|chuangmi|摄像头/.test(h)) return '摄像头'
+  if (/tv|box|speaker|plug|ac_|midea|miot|灯|插座|空调/.test(h)) return '智能家居'
+  return '其他'
+}
+function sessions(ip) {
+  const c = conn.value && conn.value.clients
+  if (!c) return null
+  if (Array.isArray(c)) { const hit = c.find(x => Array.isArray(x) && x[0] === ip); return hit ? hit[1] : 0 }
+  if (typeof c === 'object') return c[ip] || 0
+  return null
+}
+async function loadDeviceApps() {
+  if (!begin('devapps')) return
+  try {
+    if (!appsIdx.value.length) {
+      try { const a = await qcg('/apps', 10000); if (Array.isArray(a)) appsIdx.value = a } catch (e) { }
+    }
+    const d = await qcg('/activity?limit=800', 20000)
+    const rows = (d && d.data) || []
+    const byName = {}
+    for (const a of appsIdx.value) byName[a.name] = a
+    const map = {}
+    for (const e of rows) {
+      const ip = e.client
+      const name = domainAppName((e.question || {}).name)
+      if (!ip || !name) continue
+      map[ip] = map[ip] || {}
+      map[ip][name] = (map[ip][name] || 0) + 1
+    }
+    const out = {}
+    for (const ip of Object.keys(map)) {
+      out[ip] = Object.keys(map[ip]).map(k => ({ id: (byName[k] || {}).id || '', name: k, n: map[ip][k] }))
+        .sort((a, b) => b.n - a.n).slice(0, 5)
+    }
+    appByIp.value = out
+    if (out && Object.keys(out).length) error.value = ''
+  } catch (e) { } finally { end('devapps') }
+}
+
+const devStats = computed(() => {
+  const onlineN = clients.value.filter(c => c.online).length
+  const dist = {}
+  for (const c of clients.value) { const t = devType(c); dist[t] = (dist[t] || 0) + 1 }
+  return { onlineN, offlineN: clients.value.length - onlineN, dist }
+})
+const devFilter = ref('all')
+const customIcons = ref({})
+const iconLib = ref([])
+const iconLibLoaded = ref(false)
+const iconPicker = ref(null)   // { mac, name }
+const iconQuery = ref('')
+const iconBrand = ref('')
+const pickerTab = ref('local')
+const miotMeta = ref({ cats: [], brands: [], total: 0 })
+const miotCat = ref('')
+const miotBrand = ref('')
+const miotQ = ref('')
+const miotPage = ref(1)
+const miotItems = ref([])
+const miotTotal = ref(0)
+const miotBusy = ref(false)
+const MIOT_PAGE_SIZE = 60
+const ICONBASE = 'http://' + HOST + ':9002/'
+const DEVTYPES = ['手机', '电脑', '摄像头', '智能家居', '其他']
+
+const orderMap = ref({})
+function captureOrder() {
+  const m = {}
+  const list = clients.value.slice().sort((a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0) || ((b.rate_up + b.rate_down) - (a.rate_up + a.rate_down)))
+  list.forEach((c, i) => { m[c.ip] = i })
+  orderMap.value = m
+}
+const devList = computed(() => {
+  const q = devQuery.value.trim().toLowerCase()
+  const seq = orderMap.value
+  const f = devFilter.value
+  return clients.value.filter(c => {
+    if (f === 'online' && !c.online) return false
+    if (f === 'offline' && c.online) return false
+    if (DEVTYPES.includes(f) && devType(c) !== f) return false
+    if (!q) return true
+    return name(c).toLowerCase().includes(q) || c.ip.includes(q) || (c.mac || '').toLowerCase().includes(q)
+  }).slice().sort((a, b) => (seq[a.ip] ?? 999) - (seq[b.ip] ?? 999) || name(a).localeCompare(name(b)))
+})
+const lastSeen = computed(() => {
+  const m = {}
+  for (const e of actRows.value) {
+    if (!e.client) continue
+    m[e.client] = m[e.client] || (e.question && e.question.name) || ''
+  }
+  return m
+})
+
+async function openDetail(c) {
+  devDetail.value = { row: c, loading: true, apps: [], sites: [] }
+  try {
+    const d = await qcg('/activity?ip=' + encodeURIComponent(c.ip) + '&limit=150', 15000)
+    const rows = (d && d.data) || []
+    const appHit = {}, siteHit = {}
+    for (const e of rows) {
+      const n = (e.question && e.question.name) || ''
+      if (!n) continue
+      siteHit[n] = (siteHit[n] || 0) + 1
+      const a = domainAppName(n)
+      if (a) appHit[a] = (appHit[a] || 0) + 1
+    }
+    devDetail.value = {
+      row: c, loading: false,
+      apps: Object.keys(appHit).map(k => ({ name: k, n: appHit[k] })).sort((x, y) => y.n - x.n).slice(0, 8),
+      sites: Object.keys(siteHit).map(k => ({ name: k, n: siteHit[k] })).sort((x, y) => y.n - x.n).slice(0, 40)
+    }
+  } catch (e) {
+    devDetail.value = { row: c, loading: false, apps: [], sites: [], error: e.message }
+  }
+}
+
+function domainAppName(name) {
+  if (!name) return ''
+  for (const a of appsIdx.value) {
+    for (const d of (a.domains || [])) {
+      if (name === d || name.endsWith('.' + d)) return a.name
+    }
+  }
+  return ''
+}
+
+const PALETTE = ['#F5A524', '#6EA8FE', '#3DD68C', '#F0584A', '#B794F6', '#4FD1C5', '#E2B93B']
+const appCounts = computed(() => {
+  const m = {}
+  for (const e of actRows.value) {
+    const n = domainAppName((e.question || {}).name)
+    if (n) m[n] = (m[n] || 0) + 1
+  }
+  return Object.keys(m).map(k => ({ name: k, v: m[k] })).sort((a, b) => b.v - a.v)
+})
+const donut = computed(() => {
+  const top = appCounts.value.slice(0, 6)
+  let parts = top.slice()
+  const rest = appCounts.value.slice(6).reduce((s, x) => s + x.v, 0)
+  if (rest > 0) parts.push({ name: '其他', v: rest })
+  const total = parts.reduce((s, x) => s + x.v, 0) || 1
+  let acc = 0
+  const items = parts.map((x, i) => {
+    const from = acc
+    acc += (x.v / total) * 100
+    return { name: x.name, v: x.v, pct: Math.round((x.v / total) * 100), color: PALETTE[i % PALETTE.length], from, to: acc }
+  })
+  return { items, total: parts.reduce((s, x) => s + x.v, 0), gradient: items.map(x => x.color + ' ' + x.from.toFixed(1) + '% ' + x.to.toFixed(1) + '%').join(', ') }
+})
+const blockedRows = computed(() => actRows.value.filter(isBlocked).length)
+const top8 = computed(() => clients.value.slice().sort((a, b) => (b.today_up + b.today_down) - (a.today_up + a.today_down)).slice(0, 8))
+const maxTop = computed(() => Math.max(1, ...top8.value.map(c => (c.today_up || 0) + (c.today_down || 0))))
+const deviceSum = computed(() => clients.value.reduce((s, c) => s + (c.today_up || 0) + (c.today_down || 0), 0))
+// WAN 总量与终端侧统计的差额（路由器自身、IPTV、未匹配流量）
+const unaccounted = computed(() => (wan.value ? Math.max(0, todayDown.value + todayUp.value - deviceSum.value) : 0))
+const liveTable = computed(() => clients.value.slice().sort((a, b) => (b.rate_up + b.rate_down) - (a.rate_up + a.rate_down)).slice(0, 12))
+const anomalies = computed(() => {
+  const out = []
+  const ports = (conn.value && conn.value.dports || []).slice(0, 3)
+  for (const p of ports) out.push('端口 ' + p[0] + ' 有 ' + p[1] + ' 个连接')
+  out.push('最近 ' + actRows.value.length + ' 条记录中有 ' + blockedRows.value + ' 条被拦截')
+  const heavy = clients.value.filter(c => (c.today_up + c.today_down) > 100 * 1048576)
+  if (heavy.length) out.push(heavy.length + ' 台终端今日流量超过 100 MB')
+  const blocked = clients.value.filter(c => c.blocked).length
+  if (blocked) out.push(blocked + ' 台终端处于拉黑状态')
+  return out
+})
+
+async function loadPolicies() {
+  try { const d = await qcg('/policy?action=list'); policies.value = Array.isArray(d) ? d : [] } catch (e) { error.value = e.message }
+}
+async function loadApps() {
+  try { const d = await qcg('/apps', 30000); apps.value = Array.isArray(d) ? d : [] } catch (e) { if (e.message !== 'dropped') error.value = e.message }
+}
+
+function toggleArr(list, v) {
+  const i = list.indexOf(v)
+  if (i >= 0) list.splice(i, 1)
+  else list.push(v)
+}
+
+async function savePolicy() {
+  const f = form.value
+  if (!f.name.trim()) { error.value = '请填写规则名称'; return }
+  saving.value = true
+  error.value = ''
+  try {
+    const days = f.days.length === 7 || f.days.length === 0 ? 'ALL' : f.days.join(',')
+    const qs = new URLSearchParams({
+      action: 'save', id: '', name: f.name.trim(), type: f.type,
+      users: f.users.join(','), apps: f.apps.join(','), sites: f.sites.trim(),
+      windows: f.start + '-' + f.end, days
+    })
+    const saved = await qcg('/policy?' + qs.toString(), 15000, 'POST')
+    toast.value = (saved && saved.ok) ? '已保存：' + (saved.id || '') : '保存返回异常'
+    form.value = { name: '', type: 'block', users: [], apps: [], sites: '', start: '00:00', end: '23:59', days: [] }
+    await loadPolicies()
+  } catch (e) { toast.value = '保存失败：' + e.message } finally { saving.value = false }
+}
+async function deletePolicy(p) {
+  if (!window.confirm('删除规则「' + p.name + '」？不可恢复。')) return
+  try { await qcg('/policy?action=del&id=' + encodeURIComponent(p.id), 15000, 'POST'); await loadPolicies() } catch (e) { error.value = e.message }
+}
+
+async function loadIconStatus() {
+  try { iconStatus.value = await qcg('/iconfetch?action=status', 30000) } catch (e) { }
+  try { const s = await qcg('/iconsrc', 20000); iconSrc.value = (s && s.src) || {} } catch (e) { }
+}
+
+const SRC_NAMES = { itunes: 'App Store', yyb: '应用宝', play: 'Play' }
+function srcOf(id) { return SRC_NAMES[iconSrc.value[id]] || '' }
+const srcStats = computed(() => {
+  const m = { itunes: 0, yyb: 0, play: 0 }
+  for (const k in iconSrc.value) { const v = iconSrc.value[k]; if (m[v] !== undefined) m[v]++ }
+  return m
+})
+async function toggleIconAuto() {
+  const on = iconStatus.value && iconStatus.value.auto ? 0 : 1
+  try { iconStatus.value = await qcg('/iconfetch?action=auto&on=' + on, 15000) } catch (e) { }
+}
+async function fetchIcons() {
+  iconBusy.value = 'batch'
+  try {
+    await qcg('/iconfetch?limit=8', 120000)
+    await loadIconStatus(); await loadApps()
+  } catch (e) { error.value = '图标补齐失败：' + e.message } finally { iconBusy.value = '' }
+}
+
+watch(scanSrc, v => {
+  scanMode.value = v === 'yyb' ? 'hot' : 'new'
+  scanItems.value = []
+  scanSel.value = {}
+  scanMsg.value = ''
+})
+
+async function scanSearch() {
+  // 关键词模式但没输入：本次按列表模式请求，但不改动用户选择的模式
+  const kw = scanQ.value.trim()
+  const useKw = scanMode.value === 'kw' && !!kw
+  const listMode = scanMode.value === 'kw' ? (scanSrc.value === 'yyb' ? 'hot' : 'new') : scanMode.value
+  scanMsg.value = (scanMode.value === 'kw' && !kw)
+    ? '未输入关键词，本次显示' + (scanSrc.value === 'yyb' ? '热门应用' : '商店新品')
+    : ''
+  scanBusy.value = true
+  scanItems.value = []
+  scanSel.value = {}
+  try {
+    const qs = new URLSearchParams({ action: 'search', src: scanSrc.value })
+    if (useKw) qs.set('q', kw)
+    else qs.set('list', listMode)
+    const d = await qcg('/appsearch?' + qs.toString(), 60000)
+    if (d && d.ok === false) { scanMsg.value = d.msg || '搜索失败'; return }
+    const items = (d && d.items) || []
+    scanItems.value = items
+    if (!items.length) scanMsg.value = '没有找到应用'
+  } catch (e) {
+    scanMsg.value = '搜索失败：' + e.message
+  } finally { scanBusy.value = false }
+}
+
+function scanToggle(it) {
+  const k = it.pkg
+  if (scanSel.value[k]) delete scanSel.value[k]
+  else scanSel.value[k] = it
+  scanSel.value = { ...scanSel.value }
+}
+
+function scanToggleAll(on) {
+  const m = {}
+  if (on) for (const it of scanItems.value) if (it.have !== 'yes') m[it.pkg] = it
+  scanSel.value = m
+}
+
+const scanSelCount = computed(() => Object.keys(scanSel.value).length)
+
+async function scanImport() {
+  const list = Object.values(scanSel.value)
+  if (!list.length) { scanMsg.value = '请先勾选要导入的应用'; return }
+  const cats = Array.from(new Set(list.map(x => x.cat || '工具'))).join(' / ')
+  if (!window.confirm('把勾选的 ' + list.length + ' 个应用导入特征库？\n\n分类：' + cats + '\n图标：自动从商店下载')) return
+  scanBusy.value = true
+  // uhttpd 对 URL 长度有限制（>6KB 直接断连），改为 POST body + 分批
+  const BATCH = 15
+  let done = 0
+  let lastHave = ''
+  try {
+    for (let i = 0; i < list.length; i += BATCH) {
+      const chunk = list.slice(i, i + BATCH)
+      const items = chunk.map(x => [x.pkg, (x.name || '').replace(/[;=|]/g, ' ').trim(), x.cat || '工具', x.icon || ''].join('=')).join(';')
+      const body = 'action=import&items=' + encodeURIComponent(items)
+      const d = await qcg('/appsearch', 150000, 'POST', body)
+      if (!d || d.ok !== true) throw new Error((d && d.msg) || '返回异常')
+      done += chunk.length
+      lastHave = d.have
+      scanMsg.value = '导入中 ' + done + '/' + list.length + '…'
+    }
+    scanMsg.value = '已导入 ' + done + ' 个应用（图标 ' + (lastHave || '—') + ' 个）'
+    scanSel.value = {}
+    await loadApps(); await loadIconStatus()
+  } catch (e) {
+    scanMsg.value = '导入失败（已导入 ' + done + '/' + list.length + '）：' + e.message
+    await loadApps(); await loadIconStatus()
+  } finally { scanBusy.value = false }
+}
+
+async function addApp() {
+  const a = newApp.value
+  if (!a.name.trim() || !a.domains.trim()) { error.value = '请填写名称和域名'; return }
+  try {
+    const qs = new URLSearchParams({ action: 'add', name: a.name.trim(), pkg: a.pkg.trim(), domains: a.domains.trim() })
+    const added = await qcg('/apps?' + qs.toString(), 15000, 'POST')
+    newApp.value = { name: '', pkg: '', domains: '' }
+    await loadApps()
+    // 新特征自动去 App Store / Google Play 搜图标
+    if (added && added.id) {
+      try { await qcg('/iconfetch?action=one&id=' + encodeURIComponent(added.id), 30000) } catch (e) { }
+      await loadIconStatus()
+    }
+  } catch (e) { error.value = '新增失败：' + e.message }
+}
+async function deleteApp(a) {
+  if (!window.confirm('删除特征「' + a.name + '」？不可恢复。')) return
+  try { await qcg('/apps?action=del&id=' + encodeURIComponent(a.id), 15000, 'POST'); await loadApps() } catch (e) { error.value = e.message }
+}
+
+const DAYS = ['一', '二', '三', '四', '五', '六', '日']
+const cats = computed(() => {
+  const q = appQuery.value.trim().toLowerCase()
+  const map = {}
+  for (const a of apps.value) {
+    if (q && !(a.name.toLowerCase().includes(q) || (a.pkg || '').toLowerCase().includes(q) || (a.domains || []).some(d => d.toLowerCase().includes(q)))) continue
+    ;(map[a.cat] = map[a.cat] || []).push(a)
+  }
+  return Object.keys(map).sort().map(k => ({ name: k, list: map[k] }))
+})
+
+async function toggleBlock(c) {
+  const act = c.blocked ? 'unblock' : 'block'
+  const label = name(c)
+  if (!window.confirm(c.blocked ? '恢复「' + label + '」的联网权限？' : '拉黑「' + label + '」？该设备会立即断网。')) return
+  await qcg('/clients?action=' + act + '&ip=' + encodeURIComponent(c.ip))
+  await loadClients()
+}
+
+const pageSize = computed(() => (isPhone.value ? 30 : 50))
+const auditPages = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize.value)))
+const pagedAudit = computed(() => filtered.value.slice((auditPage.value - 1) * pageSize.value, auditPage.value * pageSize.value))
+
+const filtered = computed(() => rows.value.filter(e => {
+  const blk = isBlocked(e)
+  if (fStatus.value === 'blocked' && !blk) return false
+  if (fStatus.value === 'allowed' && blk) return false
+  return true
+}))
+
+const chart = computed(() => {
+  const arr = samples.value.slice()
+  while (arr.length < 60) arr.unshift([0, 0])
+  const W = 800, H = 150, pad = 4
+  const max = Math.max(1, ...arr.map(s => Math.max(s[0], s[1])))
+  const pt = (idx) => arr.map((s, i) => {
+    const x = pad + (W - pad * 2) * (i / (arr.length - 1))
+    const y = H - pad - (s[idx] / max) * (H - pad * 2)
+    return x.toFixed(1) + ',' + y.toFixed(1)
+  }).join(' ')
+  return { up: pt(0), down: pt(1), max }
+})
+
+function pad(n) { return String(n).padStart(2, '0') }
+
+function startTimers() {
+  stopTimers()
+  loadClients(); loadMetrics(); loadDevNames(); loadRemarks()
+  if (tab.value === 'board') loadBoardExtra()
+  timer = setInterval(() => { if (tab.value === 'board') loadMetrics() }, 1000)
+  timers.push(timer)
+  timers.push(setInterval(() => { if (tab.value === 'board') loadBoardExtra() }, 10000))
+  timers.push(setInterval(loadDevNames, 300000))
+  timers.push(setInterval(() => {
+    if (tab.value === 'board' || tab.value === 'devices' || tab.value === 'rules' || tab.value === 'audit') loadClients()
+  }, 5000))
+  timers.push(setInterval(() => { if (tab.value === 'devices') loadDeviceApps() }, 60000))
+}
+
+function stopTimers() {
+  for (const t of timers) clearInterval(t)
+  timers.length = 0
+  if (timer) { clearInterval(timer); timer = null }
+}
+
+function onVisible() {
+  if (document.visibilityState !== 'visible') return
+  resetLocks()
+  loadClients(); loadMetrics()
+  if (tab.value === 'board') loadBoardExtra()
+}
+
+onMounted(() => {
+  const coarse = window.matchMedia('(pointer: coarse)').matches
+  isPhone.value = (coarse && window.innerWidth < 1024) || window.innerWidth < 768
+  loadCustomIcons()
+  startTimers()
+  document.addEventListener('visibilitychange', onVisible)
+})
+onActivated(() => { startTimers() })
+onDeactivated(() => { stopTimers() })
+onUnmounted(() => {
+  stopTimers()
+  document.removeEventListener('visibilitychange', onVisible)
+})
+
+watch([fIp, fQ, fStatus], () => { auditPage.value = 1 })
+
+watch(tab, v => {
+  // 离开看板后丢掉排队的 metrics，别让 1 秒轮询把后面的大 CGI 挤超时
+  if (v !== 'board') dropPending(k => k.indexOf('/metrics') === 0)
+  if (v === 'audit' && !rows.value.length) loadAudit()
+  if (v === 'flow') { if (!flow.value) loadFlow(); if (!wan.value) loadWan() }
+  if (v === 'devices') {
+    if (!appsIdx.value.length) loadApps()
+    loadDeviceApps(); loadRemarks()
+  }
+  if (v === 'rules') { if (!policies.value.length) loadPolicies(); if (!apps.value.length) loadApps() }
+  if (v === 'apps') { if (!apps.value.length) loadApps(); if (!iconStatus.value) loadIconStatus() }
+})
+</script>
+
+<template>
+  <div class="space-y-4">
+    <div class="flex items-center gap-2 overflow-x-auto pb-1 -mx-4 px-4 md:mx-0 md:px-0 md:pb-0">
+      <button v-for="t in [['board','看板'],['devices','终端'],['flow','流量统计'],['audit','上网记录'],['rules','规则添加'],['apps','特征库']]" :key="t[0]"
+        class="h-8 px-4 rounded-lg text-[13px] transition-colors shrink-0 whitespace-nowrap"
+        :class="tab === t[0] ? 'bg-raised text-ink' : 'text-muted hover:text-ink'"
+        @click="tab = t[0]">{{ t[1] }}</button>
+    </div>
+    <div v-if="error" class="flex items-center gap-2 text-[12px] text-danger">
+      <span class="truncate">{{ error }}</span>
+      <button class="btn h-6 px-2 text-[11px] shrink-0" @click="error = ''">关闭</button>
+    </div>
+
+    <!-- 看板 -->
+    <template v-if="tab === 'board'">
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="card p-4"><div class="label">联网状态</div><div class="text-[22px] font-semibold mt-1" :class="online > 0 ? 'text-ok' : 'text-danger'">{{ online > 0 ? '已联网' : '未联网' }}</div></div>
+        <div class="card p-4"><div class="label">在线终端</div><div class="text-[22px] font-semibold tabular-nums mt-1">{{ online }}<span class="text-faint text-[13px] font-normal"> / {{ clients.length }}</span></div></div>
+        <div class="card p-4"><div class="label">活跃应用</div><div class="text-[22px] font-semibold tabular-nums mt-1">{{ appCounts.length }}<span class="text-faint text-[13px] font-normal"> 款</span></div></div>
+        <div class="card p-4"><div class="label">活跃连接</div><div class="text-[22px] font-semibold tabular-nums mt-1">{{ conn ? conn.total : '—' }}</div></div>
+        <div class="card p-4"><div class="label">今日下行 · WAN</div><div class="text-[22px] font-semibold tabular-nums mt-1 text-signal">{{ wan ? bytes(todayDown) : '—' }}</div></div>
+        <div class="card p-4"><div class="label">今日上行 · WAN</div><div class="text-[22px] font-semibold tabular-nums mt-1 text-info">{{ wan ? bytes(todayUp) : '—' }}</div></div>
+        <div class="card p-4"><div class="label">今日拦截</div><div class="text-[22px] font-semibold tabular-nums mt-1" :class="blockedRows ? 'text-danger' : ''">{{ blockedRows }}</div></div>
+      </div>
+
+      <div class="card p-5">
+        <div class="flex items-center justify-between">
+          <div class="label">实时流量（WAN）</div>
+          <div class="flex items-center gap-4 text-[11px] text-faint">
+            <span class="inline-flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-info"></span>上行</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-signal"></span>下行</span>
+          </div>
+        </div>
+        <svg viewBox="0 0 800 150" preserveAspectRatio="none" class="w-full h-[150px] mt-3">
+          <polyline :points="chart.up" fill="none" stroke="#6EA8FE" stroke-width="1.5" />
+          <polyline :points="chart.down" fill="none" stroke="#F5A524" stroke-width="1.5" />
+        </svg>
+        <div class="flex justify-between text-[10px] text-faint mt-1"><span>-60s</span><span>-45s</span><span>-30s</span><span>-15s</span><span>现在</span></div>
+        <div class="text-center text-[12px] text-muted mt-2">上行 {{ rate(lastSample[0]) }} ｜ 下行 {{ rate(lastSample[1]) }}</div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="card p-5">
+          <div class="label mb-3">应用访问分布</div>
+          <div class="flex items-center gap-6">
+            <div class="w-[150px] h-[150px] rounded-full relative shrink-0" :style="{ background: 'conic-gradient(' + donut.gradient + ')' }">
+              <div class="absolute inset-[18px] rounded-full bg-surface flex flex-col items-center justify-center">
+                <span class="text-[20px] font-semibold tabular-nums">{{ donut.total }}</span>
+                <span class="text-[10px] text-faint">次访问</span>
+              </div>
+            </div>
+            <div class="space-y-2 min-w-0 flex-1">
+              <div v-for="d in donut.items" :key="d.name" class="flex items-center gap-2 text-[12px]">
+                <span class="w-2 h-2 rounded-sm shrink-0" :style="{ background: d.color }"></span>
+                <span class="truncate flex-1">{{ d.name }}</span>
+                <span class="text-faint tabular-nums">{{ d.v }}</span>
+              </div>
+              <div v-if="!donut.items.length" class="text-[12px] text-faint">暂无数据</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card p-5">
+          <div class="label mb-3">终端流量 Top8</div>
+          <div v-for="(c, i) in top8" :key="c.ip" class="flex items-center gap-3 py-1.5">
+            <span class="text-[11px] text-faint w-4">{{ i + 1 }}</span>
+            <span class="text-[13px] w-[130px] truncate">{{ name(c) }}</span>
+            <div class="flex-1 h-1.5 rounded bg-raised overflow-hidden">
+              <div class="h-full bg-signal" :style="{ width: Math.min(100, (((c.today_up || 0) + (c.today_down || 0)) / maxTop) * 100) + '%' }"></div>
+            </div>
+            <span class="text-[12px] text-muted tabular-nums w-[76px] text-right">{{ bytes((c.today_up || 0) + (c.today_down || 0)) }}</span>
+          </div>
+          <div v-if="unaccounted > 0" class="flex items-center gap-3 py-1.5 border-t border-line mt-1 pt-2">
+            <span class="text-[11px] text-faint w-4">—</span>
+            <span class="text-[13px] text-muted w-[130px]">未归属（路由器/其他）</span>
+            <div class="flex-1 h-1.5 rounded bg-raised overflow-hidden">
+              <div class="h-full bg-info" :style="{ width: Math.min(100, (unaccounted / Math.max(top8[0] ? (top8[0].today_up + top8[0].today_down) : 1, unaccounted)) * 100) + '%' }"></div>
+            </div>
+            <span class="text-[12px] text-muted tabular-nums w-[76px] text-right">{{ bytes(unaccounted) }}</span>
+          </div>
+          <div v-if="!top8.length && !unaccounted" class="text-[12px] text-faint">{{ clients.length ? '暂无数据' : '加载中…' }}</div>
+        </div>
+      </div>
+
+      <div class="card overflow-hidden">
+        <div class="px-5 py-4 label">终端实时</div>
+        <table class="w-full">
+          <thead><tr><th class="th">终端</th><th class="th">IP</th><th class="th">上行</th><th class="th">下行</th><th class="th">今日流量</th><th class="th">状态</th></tr></thead>
+          <tbody>
+            <tr v-for="c in liveTable" :key="c.ip" class="hover:bg-raised/60">
+              <td class="td">
+                <div class="flex items-center gap-2">
+                  <span class="w-1.5 h-1.5 rounded-full" :class="c.blocked ? 'bg-danger' : (c.online ? 'bg-ok' : 'bg-faint')"></span>
+                  <span>{{ name(c) }}</span>
+                </div>
+              </td>
+              <td class="td text-muted font-mono text-[12px]">{{ c.ip }}</td>
+              <td class="td text-muted">{{ rate(c.rate_up) }}</td>
+              <td class="td text-muted">{{ rate(c.rate_down) }}</td>
+              <td class="td">{{ bytes((c.today_up || 0) + (c.today_down || 0)) }}</td>
+              <td class="td"><span :class="c.blocked ? 'text-danger' : (c.online ? 'text-ok' : 'text-faint')">{{ c.blocked ? '已拉黑' : (c.online ? '在线' : '离线') }}</span></td>
+            </tr>
+            <tr v-if="!liveTable.length"><td class="td text-faint" colspan="6">暂无数据</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card p-5">
+        <div class="label mb-2">异常与风险</div>
+        <div v-for="(t, i) in anomalies" :key="i" class="flex items-center justify-between py-1.5 border-b border-line last:border-0 text-[12px]">
+          <span class="text-muted">{{ t }}</span>
+          <span class="text-faint">·</span>
+        </div>
+        <div v-if="!anomalies.length" class="text-[12px] text-faint">暂无异常</div>
+      </div>
+    </template>
+
+    <!-- 终端 -->
+    <template v-else-if="tab === 'devices'">
+      <div class="grid grid-cols-3 lg:grid-cols-6 gap-3">
+        <button class="card p-4 text-left transition-all" :class="devFilter === 'all' ? 'ring-2 ring-primary' : 'hover:border-primary/50'"
+          @click="devFilter = 'all'">
+          <div class="label">全部</div>
+          <div class="text-[20px] font-semibold tabular-nums mt-1">{{ clients.length }} 台</div>
+        </button>
+        <button class="card p-4 text-left transition-all" :class="devFilter === 'online' ? 'ring-2 ring-primary' : 'hover:border-primary/50'"
+          @click="devFilter = 'online'">
+          <div class="label">在线</div>
+          <div class="text-[20px] font-semibold tabular-nums mt-1 text-ok">{{ devStats.onlineN }} 台</div>
+        </button>
+        <button class="card p-4 text-left transition-all" :class="devFilter === 'offline' ? 'ring-2 ring-primary' : 'hover:border-primary/50'"
+          @click="devFilter = 'offline'">
+          <div class="label">离线</div>
+          <div class="text-[20px] font-semibold tabular-nums mt-1 text-faint">{{ devStats.offlineN }} 台</div>
+        </button>
+        <button v-for="t in DEVTYPES" :key="t" class="card p-4 text-left transition-all"
+          :class="devFilter === t ? 'ring-2 ring-primary' : 'hover:border-primary/50'"
+          @click="devFilter = t">
+          <div class="label">{{ t }}</div>
+          <div class="text-[20px] font-semibold tabular-nums mt-1">{{ devStats.dist[t] || 0 }} 台</div>
+        </button>
+      </div>
+
+      <div class="flex items-center gap-3 flex-wrap">
+        <button class="btn" @click="loadClients">刷新</button>
+        <input v-model="devQuery" class="input w-[240px]" placeholder="搜索名称 / IP / MAC" />
+        <span class="text-[12px] text-faint">
+          共 {{ devList.length }} 台
+          <span v-if="devFilter !== 'all'" class="text-signal">· 筛选：{{ devFilter }}</span>
+        </span>
+        <button v-if="devFilter !== 'all'" class="btn h-7 px-2 text-[11px]" @click="devFilter = 'all'">清除筛选</button>
+        <span v-if="error" class="text-[12px] text-danger">{{ error }}</span>
+      </div>
+
+      <div v-if="!isPhone" class="card overflow-auto">
+        <table class="w-full min-w-[1320px]">
+          <thead><tr>
+            <th class="th">终端信息</th><th class="th">IP 地址</th><th class="th">上行</th><th class="th">下行</th>
+            <th class="th">会话数</th><th class="th">今日流量</th><th class="th">常用 APP（TOP5）</th><th class="th">最近访问</th><th class="th">联网权限</th>
+            <th class="th">状态</th><th class="th text-right">操作</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="c in devList" :key="c.ip" class="hover:bg-raised/60">
+              <td class="td whitespace-nowrap">
+                <div class="flex items-center gap-2">
+                  <span class="w-7 h-7 shrink-0 rounded-[4px] bg-raised border border-line flex items-center justify-center overflow-hidden">
+                    <img v-if="iconOf(c)" :src="iconOf(c)" class="w-full h-full object-contain" @error="e => { e.target.style.display = 'none'; e.target.nextElementSibling && (e.target.nextElementSibling.style.display = 'block') }" />
+                    <svg v-else viewBox="0 0 24 24" class="w-4 h-4 text-faint" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path :d="catIcon(c)" /></svg>
+                  </span>
+                  <div class="min-w-0">
+                    <div class="cursor-pointer hover:text-signal truncate max-w-[180px]" :title="name(c)" @click="openDetail(c)">{{ name(c) }}</div>
+                    <div class="text-[11px] text-faint font-mono mt-0.5">{{ c.mac || '-' }}</div>
+                    <div v-if="devMeta(c)" class="text-[10px] text-faint/80 mt-0.5 truncate max-w-[180px]" :title="devMeta(c)">{{ devMeta(c) }}</div>
+                  </div>
+                </div>
+              </td>
+              <td class="td text-muted font-mono text-[12px]">{{ c.ip }}</td>
+              <td class="td text-info">{{ rate(c.rate_up) }}</td>
+              <td class="td text-signal">{{ rate(c.rate_down) }}</td>
+              <td class="td text-muted whitespace-nowrap">{{ sessions(c.ip) === null ? '—' : sessions(c.ip) }}</td>
+              <td class="td">{{ bytes((c.today_up || 0) + (c.today_down || 0)) }}</td>
+              <td class="td">
+                <div class="flex flex-wrap gap-1.5 w-[300px] overflow-hidden">
+                  <span v-for="a in (appByIp[c.ip] || [])" :key="a.name" class="inline-flex items-center gap-1 h-[22px] pl-0.5 pr-2 rounded-md bg-raised">
+                    <img :src="ICON + a.id + '.png'" class="w-[18px] h-[18px] rounded object-contain bg-surface" @error="e => e.target.style.visibility = 'hidden'" />
+                    <span class="text-[11px]">{{ a.name }}</span>
+                    <span class="text-[10px] text-faint">{{ a.n }}</span>
+                  </span>
+                  <span v-if="!(appByIp[c.ip] || []).length" class="text-faint text-[11px]">—</span>
+                </div>
+              </td>
+              <td class="td text-muted text-[11px] max-w-[200px] truncate">{{ lastSeen[c.ip] || '—' }}</td>
+              <td class="td"><span :class="c.blocked ? 'text-danger' : 'text-ok'">{{ c.blocked ? '已禁用' : '允许' }}</span></td>
+              <td class="td whitespace-nowrap">
+                <span class="inline-flex items-center gap-1.5" :class="c.online ? 'text-ok' : 'text-faint'">
+                  <span class="w-1.5 h-1.5 rounded-full" :class="c.blocked ? 'bg-danger' : (c.online ? 'bg-ok' : 'bg-faint')"></span>
+                  {{ c.online ? '在线' : '离线' }}
+                </span>
+              </td>
+              <td class="td text-right whitespace-nowrap">
+                <button class="btn mr-1.5" @click="renameDevice(c)">改名</button>
+                <button class="btn mr-1.5" @click="openIconPicker(c)">图标</button>
+                <button class="btn mr-1.5" @click="openDetail(c)">详情</button>
+                <button class="btn" :class="c.blocked ? '' : 'btn-danger'" @click="toggleBlock(c)">{{ c.blocked ? '恢复' : '拉黑' }}</button>
+              </td>
+            </tr>
+            <tr v-if="!devList.length"><td class="td text-faint" colspan="11">暂无终端</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- 手机端：卡片列表 -->
+      <div v-else class="space-y-2">
+        <div v-for="c in devList" :key="c.ip" class="card p-3">
+          <div class="flex items-start justify-between gap-2">
+            <div class="flex items-start gap-2 min-w-0">
+              <span class="w-8 h-8 shrink-0 rounded-[4px] bg-raised border border-line flex items-center justify-center overflow-hidden">
+                <img v-if="iconOf(c)" :src="iconOf(c)" class="w-full h-full object-contain" @error="e => e.target.style.display = 'none'" />
+                <svg v-else viewBox="0 0 24 24" class="w-4 h-4 text-faint" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path :d="catIcon(c)" /></svg>
+              </span>
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5">
+                  <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="c.blocked ? 'bg-danger' : (c.online ? 'bg-ok' : 'bg-faint')"></span>
+                  <span class="text-[14px] font-medium truncate">{{ name(c) }}</span>
+                </div>
+                <div class="text-[11px] text-faint font-mono mt-0.5">{{ c.ip }} · {{ c.mac }}</div>
+                <div v-if="devMeta(c)" class="text-[10px] text-faint/80 mt-0.5 truncate">{{ devMeta(c) }}</div>
+              </div>
+            </div>
+            <span class="text-[11px] shrink-0" :class="c.blocked ? 'text-danger' : (c.online ? 'text-ok' : 'text-faint')">
+              {{ c.blocked ? '已拉黑' : (c.online ? '在线' : '离线') }}
+            </span>
+          </div>
+
+          <div class="grid grid-cols-3 gap-2 mt-2 text-[12px]">
+            <div><div class="text-[10px] text-faint">上行</div><div class="text-info tabular-nums">{{ rate(c.rate_up) }}</div></div>
+            <div><div class="text-[10px] text-faint">下行</div><div class="text-signal tabular-nums">{{ rate(c.rate_down) }}</div></div>
+            <div><div class="text-[10px] text-faint">今日</div><div class="tabular-nums">{{ bytes((c.today_up || 0) + (c.today_down || 0)) }}</div></div>
+          </div>
+
+          <div v-if="(appByIp[c.ip] || []).length" class="flex flex-wrap gap-1.5 mt-2">
+            <span v-for="a in appByIp[c.ip]" :key="a.name" class="inline-flex items-center gap-1 h-[20px] pl-0.5 pr-1.5 rounded-md bg-raised">
+              <img :src="ICON + a.id + '.png'" class="w-4 h-4 rounded object-contain" @error="e => e.target.style.visibility = 'hidden'" />
+              <span class="text-[10px]">{{ a.name }}</span>
+            </span>
+          </div>
+
+          <div class="grid grid-cols-4 gap-2 mt-3">
+            <button class="btn justify-center" @click="openDetail(c)">详情</button>
+            <button class="btn justify-center" @click="renameDevice(c)">改名</button>
+            <button class="btn justify-center" @click="openIconPicker(c)">图标</button>
+            <button class="btn justify-center" :class="c.blocked ? '' : 'btn-danger'" @click="toggleBlock(c)">{{ c.blocked ? '恢复' : '拉黑' }}</button>
+          </div>
+        </div>
+        <div v-if="!devList.length" class="card p-4 text-[12px] text-faint">暂无终端</div>
+      </div>
+
+      <div v-if="devDetail" class="fixed inset-0 bg-black/70 flex items-center justify-center p-6 z-50" @click.self="devDetail = null">
+        <div class="card w-full max-w-[760px] max-h-[86vh] flex flex-col">
+          <div class="flex items-center justify-between px-5 h-12 border-b border-line">
+            <span class="text-[13px] font-medium">{{ name(devDetail.row) }} · 行为详情</span>
+            <button class="btn" @click="devDetail = null">关闭</button>
+          </div>
+          <div class="p-5 overflow-auto space-y-4">
+            <div class="grid grid-cols-3 gap-3">
+              <div class="bg-raised rounded-lg p-3"><div class="label">实时</div><div class="text-[13px] mt-1 tabular-nums">↑{{ rate(devDetail.row.rate_up) }} ↓{{ rate(devDetail.row.rate_down) }}</div></div>
+              <div class="bg-raised rounded-lg p-3"><div class="label">今日</div><div class="text-[13px] mt-1 tabular-nums">↑{{ bytes(devDetail.row.today_up) }} ↓{{ bytes(devDetail.row.today_down) }}</div></div>
+              <div class="bg-raised rounded-lg p-3"><div class="label">累计</div><div class="text-[13px] mt-1 tabular-nums">↑{{ bytes(devDetail.row.total_up) }} ↓{{ bytes(devDetail.row.total_down) }}</div></div>
+            </div>
+            <div class="text-[12px] text-muted">IP {{ devDetail.row.ip }} · MAC {{ devDetail.row.mac || '-' }} · {{ devType(devDetail.row) }}</div>
+            <div>
+              <div class="label mb-2">正在使用的应用</div>
+              <div class="flex flex-wrap gap-2">
+                <span v-for="a in devDetail.apps" :key="a.name" class="tag">{{ a.name }} · {{ a.n }}</span>
+                <span v-if="devDetail.loading" class="text-[12px] text-faint">加载中…</span>
+                <span v-else-if="!devDetail.apps.length" class="text-[12px] text-faint">暂无</span>
+              </div>
+            </div>
+            <div>
+              <div class="label mb-2">正在访问的网址</div>
+              <div class="space-y-1 max-h-[240px] overflow-auto">
+                <div v-for="s in devDetail.sites" :key="s.name" class="flex justify-between gap-3 text-[12px]">
+                  <span class="truncate">{{ s.name }}</span><span class="text-faint">{{ s.n }}</span>
+                </div>
+                <div v-if="!devDetail.loading && !devDetail.sites.length" class="text-[12px] text-faint">暂无</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- 流量统计 -->
+    <template v-else-if="tab === 'flow'">
+      <div class="flex items-center gap-3">
+        <button class="btn" @click="loadFlow">刷新</button>
+        <span class="text-[12px] text-faint">今日下行（WAN）<span class="text-signal">{{ wan ? bytes(todayDown) : '—' }}</span> ｜ 今日上行（WAN）<span class="text-info">{{ wan ? bytes(todayUp) : '—' }}</span></span>
+      </div>
+      <div class="card p-5">
+        <div class="flex items-center justify-between">
+          <div class="label">今日流量（24 小时）</div>
+          <div class="flex items-center gap-4 text-[11px] text-faint">
+            <span class="inline-flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-info"></span>上行</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-signal"></span>下行</span>
+          </div>
+        </div>
+        <div v-if="flowHours" class="mt-4 flex items-end gap-1 h-[150px]">
+          <div v-for="(v, h) in flowHours.up" :key="h" class="flex-1 flex flex-col justify-end gap-[1px]" :title="h + ':00'">
+            <div class="bg-info/80 rounded-t-[2px]" :style="{ height: Math.max(1, ((flowHours.up[h] || 0) / flowHours.maxHour) * 120) + 'px' }"></div>
+            <div class="bg-signal/80 rounded-b-[2px]" :style="{ height: Math.max(1, ((flowHours.down[h] || 0) / flowHours.maxHour) * 120) + 'px' }"></div>
+          </div>
+        </div>
+        <div v-if="flowHours" class="flex justify-between text-[10px] text-faint mt-2">
+          <span>0:00</span><span>6:00</span><span>12:00</span><span>18:00</span><span>23:00</span>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-[300px_1fr] gap-4">
+        <div class="card p-5">
+          <div class="label mb-4">近 7 天用量</div>
+          <div v-if="flowDays" class="flex items-end gap-2 h-[140px]">
+            <div v-for="d in flowDays.list" :key="d.day" class="flex-1 flex flex-col items-center justify-end gap-2">
+              <div class="w-full bg-signal/70 rounded-t-[3px]" :style="{ height: Math.max(2, (d.total / flowDays.max) * 110) + 'px' }"></div>
+              <span class="text-[10px] text-faint">{{ d.day.slice(5) }}</span>
+            </div>
+          </div>
+        </div>
+        <div class="card overflow-hidden">
+          <table class="w-full">
+            <thead><tr><th class="th">终端</th><th class="th">今日</th><th class="th">近 7 天</th><th class="th">日均</th><th class="th">高峰</th></tr></thead>
+            <tbody>
+              <tr v-for="d in (flowAgg ? flowAgg.devices.slice(0, 12) : [])" :key="d.ip" class="hover:bg-raised/60">
+                <td class="td">{{ deviceName(d.ip) }}</td>
+                <td class="td">{{ bytes(d.today) }}</td>
+                <td class="td text-muted">{{ bytes(d.week) }}</td>
+                <td class="td text-muted">{{ bytes(d.week / 7) }}</td>
+                <td class="td text-signal">{{ d.peak !== null ? pad(d.peak) + ':00' : '—' }}</td>
+              </tr>
+              <tr v-if="!flowAgg"><td class="td text-faint" colspan="5">加载中…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </template>
+
+    <!-- 上网记录 -->
+    <template v-else-if="tab === 'audit'">
+      <div class="flex flex-wrap items-center gap-2">
+        <select v-model="fIp" class="input w-[190px]">
+          <option value="">全部设备</option>
+          <option v-for="c in clients" :key="c.ip" :value="c.ip">{{ name(c) }} · {{ c.ip }}</option>
+        </select>
+        <input v-model="fQ" class="input w-[210px]" placeholder="域名关键词，如 qq.com" @keyup.enter="loadAudit" />
+        <select v-model="fStatus" class="input w-[120px]">
+          <option value="all">全部结果</option>
+          <option value="blocked">仅拦截</option>
+          <option value="allowed">仅放行</option>
+        </select>
+        <button class="btn" @click="loadAudit">{{ loadingRows ? '查询中…' : '查询' }}</button>
+        <span class="text-[12px] text-faint">共 {{ filtered.length }} 条</span>
+      </div>
+      <div class="card overflow-hidden">
+        <table class="w-full">
+          <thead><tr><th class="th">时间</th><th class="th">设备</th><th class="th">域名</th><th class="th">结果</th></tr></thead>
+          <tbody>
+            <tr v-for="(e, i) in pagedAudit" :key="i" class="hover:bg-raised/60">
+              <td class="td text-muted font-mono text-[12px]">{{ clock(e.time) }}</td>
+              <td class="td text-muted">{{ e.client }}</td>
+              <td class="td">{{ e.question && e.question.name }}</td>
+              <td class="td">
+                <span :class="isBlocked(e) ? 'text-danger' : 'text-ok'">{{ isBlocked(e) ? '拦截' : '放行' }}</span>
+              </td>
+            </tr>
+            <tr v-if="!filtered.length"><td class="td text-faint" colspan="4">{{ loadingRows ? '查询中…' : '暂无记录' }}</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="flex items-center justify-between gap-3 text-[12px] text-muted">
+        <span>第 {{ auditPage }} / {{ auditPages }} 页 · 每页 {{ pageSize }} 条</span>
+        <div class="flex items-center gap-2">
+          <button class="btn" :disabled="auditPage <= 1" @click="auditPage--">上一页</button>
+          <button class="btn" :disabled="auditPage >= auditPages" @click="auditPage++">下一页</button>
+        </div>
+      </div>
+    </template>
+
+    <!-- 规则添加 -->
+    <template v-else-if="tab === 'rules'">
+      <div class="card p-5 space-y-3">
+        <div class="label">新建规则</div>
+        <div class="grid grid-cols-1 lg:grid-cols-4 gap-3">
+          <input v-model="form.name" class="input" placeholder="规则名称，如：上课时段禁用娱乐" />
+          <select v-model="form.type" class="input">
+            <option value="block">拦截</option>
+            <option value="allow">放行</option>
+          </select>
+          <div class="flex items-center gap-2">
+            <input v-model="form.start" class="input w-full" placeholder="00:00" />
+            <span class="text-faint text-[12px]">至</span>
+            <input v-model="form.end" class="input w-full" placeholder="23:59" />
+          </div>
+          <input v-model="form.sites" class="input" placeholder="网址关键词（逗号分隔，可空）" />
+        </div>
+
+        <div class="flex flex-wrap gap-2">
+          <button v-for="(d, i) in DAYS" :key="i" class="btn"
+            :class="form.days.includes(i + 1) ? 'border-signal text-signal' : ''"
+            @click="toggleArr(form.days, i + 1)">周{{ d }}</button>
+          <span class="text-[11px] text-faint self-center">不选=每天</span>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div>
+            <div class="label mb-2">终端（可多选）</div>
+            <div class="max-h-[150px] overflow-auto rounded-lg border border-line p-2 space-y-1">
+              <label v-for="c in clients" :key="c.ip" class="flex items-center gap-2 text-[12px] px-1 py-0.5 hover:bg-raised/60 rounded">
+                <input type="checkbox" v-model="form.users" :value="c.ip" />
+                <span>{{ name(c) }}</span><span class="text-faint font-mono">{{ c.ip }}</span>
+              </label>
+            </div>
+          </div>
+          <div>
+            <div class="label mb-2">应用（可多选）</div>
+            <input v-model="appQuery" class="input w-full mb-2" placeholder="搜索应用" />
+            <div class="max-h-[150px] overflow-auto rounded-lg border border-line p-2 grid grid-cols-2 gap-1">
+              <label v-for="a in apps.filter(x => !appQuery.trim() || x.name.includes(appQuery.trim())).slice(0, 200)" :key="a.id" class="flex items-center gap-2 text-[12px] px-1 py-0.5 hover:bg-raised/60 rounded">
+                <input type="checkbox" v-model="form.apps" :value="a.id" />
+                <span class="truncate">{{ a.name }}</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-3">
+          <button class="btn btn-primary" :disabled="saving" @click="savePolicy">{{ saving ? '保存中…' : '保存规则' }}</button>
+          <span class="text-[12px] text-faint">已选 {{ form.users.length }} 台终端 · {{ form.apps.length }} 个应用</span>
+          <span v-if="toast" class="text-[12px] text-signal">{{ toast }}</span>
+        </div>
+      </div>
+
+      <div class="card overflow-hidden">
+        <table class="w-full">
+          <thead><tr><th class="th">名称</th><th class="th">类型</th><th class="th">终端</th><th class="th">应用</th><th class="th">时段</th><th class="th">天数</th><th class="th text-right">操作</th></tr></thead>
+          <tbody>
+            <tr v-for="p in policies" :key="p.id" class="hover:bg-raised/60">
+              <td class="td">{{ p.name }}</td>
+              <td class="td"><span :class="(p.action || p.type) === 'block' ? 'text-danger' : 'text-ok'">{{ (p.action || p.type) === 'block' ? '拦截' : '放行' }}</span></td>
+              <td class="td text-muted">{{ (p.users || '').split(',').filter(Boolean).length }} 台</td>
+              <td class="td text-muted">{{ (p.apps || '').split(',').filter(Boolean).length }} 个</td>
+              <td class="td text-muted">{{ p.windows || '全天' }}</td>
+              <td class="td text-muted">{{ p.days === 'ALL' ? '每天' : (p.days || '—') }}</td>
+              <td class="td text-right"><button class="btn btn-danger" @click="deletePolicy(p)">删除</button></td>
+            </tr>
+            <tr v-if="!policies.length"><td class="td text-faint" colspan="7">还没有规则</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </template>
+
+    <!-- 特征库 -->
+    <template v-else-if="tab === 'apps'">
+      <div class="card p-5 space-y-3">
+        <div class="label">新增特征</div>
+        <div class="grid grid-cols-1 lg:grid-cols-4 gap-3">
+          <input v-model="newApp.name" class="input" placeholder="应用名称" />
+          <input v-model="newApp.pkg" class="input" placeholder="包名（可空）" />
+          <input v-model="newApp.domains" class="input lg:col-span-2" placeholder="域名，逗号分隔，如 example.com,api.example.com" />
+        </div>
+        <div class="flex items-center gap-3 flex-wrap">
+          <button class="btn btn-primary" @click="addApp">添加</button>
+          <input v-model="appQuery" class="input w-[220px]" placeholder="搜索应用 / 域名 / 包名" />
+          <span class="text-[12px] text-faint">共 {{ apps.length }} 个应用</span>
+        </div>
+        <div class="flex items-center gap-3 flex-wrap pt-1 border-t border-line">
+          <span class="text-[12px] text-faint">
+            图标 {{ iconStatus ? iconStatus.have : '—' }} / {{ iconStatus ? iconStatus.total : apps.length }}
+            · 来源：App Store {{ srcStats.itunes }} · 应用宝 {{ srcStats.yyb }} · Play {{ srcStats.play }}
+          </span>
+          <button class="btn" :disabled="iconBusy === 'batch'" @click="fetchIcons">{{ iconBusy === 'batch' ? '补齐中…' : '补齐缺失图标' }}</button>
+          <button class="btn" @click="toggleIconAuto">{{ iconStatus && iconStatus.auto ? '自动补齐：开' : '自动补齐：关' }}</button>
+        </div>
+      </div>
+
+      <!-- 搜刮商店新应用 -->
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">搜刮商店应用</span>
+          <span class="text-[11px] text-faint">从应用宝 / Google Play 抓取应用，勾选后导入特征库（Play 仅提供包名）</span>
+        </div>
+        <div class="card-body space-y-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <select v-model="scanSrc" class="input w-[150px]">
+              <option value="yyb">应用宝</option>
+              <option value="play">Google Play</option>
+            </select>
+            <select v-model="scanMode" class="input w-[130px]">
+              <template v-if="scanSrc === 'yyb'">
+                <option value="hot">热门应用</option>
+                <option value="kw">关键词搜索</option>
+              </template>
+              <template v-else>
+                <option value="new">商店新品</option>
+                <option value="kw">关键词搜索</option>
+              </template>
+            </select>
+            <input v-if="scanMode === 'kw'" v-model="scanQ" class="input w-[200px]" placeholder="如：短剧、工具" @keyup.enter="scanSearch" />
+            <button class="btn btn-primary" :disabled="scanBusy" @click="scanSearch">{{ scanBusy ? '搜索中…' : '搜索' }}</button>
+            <span v-if="scanMsg" class="text-[12px] text-signal">{{ scanMsg }}</span>
+          </div>
+
+          <div v-if="scanItems.length" class="space-y-2">
+            <div class="flex items-center gap-3 text-[12px] text-muted">
+              <span>共 {{ scanItems.length }} 条<span v-if="scanItems.length >= 60" class="text-faint">（已达上限，可换关键词）</span>，已勾选 {{ scanSelCount }}</span>
+              <button class="btn h-7 px-2 text-[11px]" @click="scanToggleAll(true)">全选未收录</button>
+              <button class="btn h-7 px-2 text-[11px]" @click="scanToggleAll(false)">清空</button>
+              <button class="btn btn-primary h-7 px-2 text-[11px]" :disabled="scanBusy" @click="scanImport">导入选中</button>
+            </div>
+            <div class="max-h-[320px] overflow-auto rounded-[4px] border border-line divide-y divide-line">
+              <label v-for="it in scanItems" :key="it.pkg"
+                class="flex items-center gap-3 px-3 py-2 text-[12px] hover:bg-raised/60"
+                :class="it.have === 'yes' ? 'opacity-50' : 'cursor-pointer'">
+                <input type="checkbox" :checked="!!scanSel[it.pkg]" :disabled="it.have === 'yes'" @change="scanToggle(it)" />
+                <img :src="ICON + it.pkg + '.png'" class="w-6 h-6 rounded bg-raised object-contain" @error="e => e.target.style.visibility = 'hidden'" />
+                <span class="flex-1 truncate">{{ it.name || it.pkg.split('.').pop() }}</span>
+                <span class="text-[11px] text-faint font-mono truncate max-w-[220px]">{{ it.pkg }}</span>
+                <span class="tag text-[10px]">{{ it.cat || '工具' }}</span>
+                <span class="tag text-[10px]">{{ it.src === 'yyb' ? '应用宝' : 'Play' }}</span>
+                <span v-if="it.have === 'yes'" class="tag text-[10px]">已收录</span>
+              </label>
+            </div>
+          </div>
+          <div v-else-if="!scanBusy" class="text-[12px] text-faint">选择来源后点「搜索」。</div>
+        </div>
+      </div>
+
+      <div v-for="cat in cats" :key="cat.name" class="space-y-2">
+        <div class="text-[12px] text-muted px-1">{{ cat.name }} <span class="text-faint">({{ cat.list.length }})</span></div>
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-2">
+          <div v-for="a in cat.list" :key="a.id" class="card p-3 flex items-center gap-3">
+            <img :src="ICON + a.id + '.png'" class="w-8 h-8 rounded-lg bg-raised object-contain" @error="(e) => e.target.style.visibility = 'hidden'" />
+            <div class="min-w-0 flex-1">
+              <div class="text-[13px] truncate">{{ a.name }}<span v-if="srcOf(a.id)" class="tag ml-1.5 text-[10px]">{{ srcOf(a.id) }}</span></div>
+              <div class="text-[11px] text-faint font-mono truncate">{{ a.pkg || (a.domains || []).join(',') }}</div>
+            </div>
+            <button v-if="!a.builtin" class="btn btn-danger h-7 px-2 text-[11px]" @click="deleteApp(a)">删除</button>
+          </div>
+        </div>
+      </div>
+      <div v-if="!cats.length" class="card p-6 text-[13px] text-faint">没有匹配的应用</div>
+    </template>
+
+    <!-- 图标选择器 -->
+    <div v-if="iconPicker" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" @click.self="iconPicker = null">
+      <div class="bg-surface border border-line rounded-[6px] w-full max-w-[860px] max-h-[80vh] flex flex-col shadow-xl">
+        <div class="flex items-center justify-between gap-3 px-4 h-12 border-b border-line shrink-0">
+          <div class="min-w-0">
+            <span class="text-[13px] font-medium">选择图标</span>
+            <span class="text-[11px] text-faint ml-2 truncate">{{ iconPicker.name }}</span>
+          </div>
+          <button class="btn h-7 px-2 text-[11px]" @click="iconPicker = null">关闭</button>
+        </div>
+        <div class="flex items-center gap-1 px-4 pt-2 shrink-0">
+          <button class="h-7 px-3 text-[12px] rounded-t-[4px] border-b-2"
+            :class="pickerTab === 'local' ? 'border-primary text-ink' : 'border-transparent text-muted hover:text-ink'"
+            @click="switchTab('local')">本地图标包 ({{ iconLib.length || '…' }})</button>
+          <button class="h-7 px-3 text-[12px] rounded-t-[4px] border-b-2"
+            :class="pickerTab === 'miot' ? 'border-primary text-ink' : 'border-transparent text-muted hover:text-ink'"
+            @click="switchTab('miot')">米家产品库 ({{ miotMeta.total || '…' }})</button>
+          <span class="flex-1"></span>
+          <button class="btn h-7 px-2 text-[11px]" @click="clearIcon">恢复默认</button>
+          <button class="btn h-7 px-2 text-[11px]" title="用图片地址" @click="iconPicker = null; setDeviceIcon({ mac: iconPicker.mac })">自定义 URL</button>
+        </div>
+
+        <!-- 本地图标包 -->
+        <template v-if="pickerTab === 'local'">
+          <div class="flex items-center gap-2 px-4 py-2 border-b border-line shrink-0 flex-wrap">
+            <input v-model="iconQuery" class="input h-7 text-[12px] w-[180px]" placeholder="搜索型号 / 品牌" />
+            <select v-model="iconBrand" class="input h-7 py-0 text-[12px] w-[150px]">
+              <option value="">全部品牌</option>
+              <option v-for="br in iconBrands" :key="br" :value="br">{{ br }}</option>
+            </select>
+            <span class="text-[11px] text-faint">{{ iconFiltered.length }} / {{ iconLib.length }}</span>
+          </div>
+          <div class="flex-1 overflow-auto p-3">
+            <div v-if="!iconLibLoaded" class="text-[12px] text-faint p-4">图标库加载中…</div>
+            <div v-else-if="!iconFiltered.length" class="text-[12px] text-faint p-4">没有匹配的图标（图标包可能未安装）</div>
+            <div v-else class="grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-8 gap-2">
+              <button v-for="ic in iconFiltered" :key="ic.f"
+                class="flex flex-col items-center gap-1 p-2 rounded-[4px] border border-line hover:border-primary hover:bg-raised transition-colors"
+                :title="ic.b + ' · ' + ic.n"
+                @click="pickIcon(ic.f)">
+                <img :src="ICONBASE + 'icons-lib/' + ic.f" class="w-10 h-10 object-contain" loading="lazy" @error="e => e.target.style.opacity = 0.2" />
+                <span class="text-[9px] text-faint truncate w-full text-center">{{ ic.n.trim() }}</span>
+              </button>
+            </div>
+          </div>
+        </template>
+
+        <!-- 米家产品库 -->
+        <template v-else>
+          <div class="flex items-center gap-2 px-4 py-2 border-b border-line shrink-0 flex-wrap">
+            <select v-model="miotCat" class="input h-7 py-0 text-[12px] w-[130px]" @change="miotFilterChanged">
+              <option value="">全部分类</option>
+              <option v-for="c in miotMeta.cats" :key="c.n" :value="c.n">{{ c.n }} ({{ c.c }})</option>
+            </select>
+            <select v-model="miotBrand" class="input h-7 py-0 text-[12px] w-[140px]" @change="miotFilterChanged">
+              <option value="">全部品牌</option>
+              <option v-for="br in miotMeta.brands" :key="br.n" :value="br.n">{{ br.n }} ({{ br.c }})</option>
+            </select>
+            <input v-model="miotQ" class="input h-7 text-[12px] w-[160px]" placeholder="型号 / 名称 / 品牌" @keyup.enter="miotFilterChanged" />
+            <button class="btn h-7 px-2 text-[11px]" :disabled="miotBusy" @click="miotFilterChanged">查询</button>
+            <span class="text-[11px] text-faint">{{ miotTotal }} 个</span>
+          </div>
+          <div class="flex-1 overflow-auto p-3">
+            <div v-if="miotBusy && !miotItems.length" class="text-[12px] text-faint p-4">加载中…</div>
+            <div v-else-if="!miotItems.length" class="text-[12px] text-faint p-4">没有匹配的产品</div>
+            <div v-else class="grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-8 gap-2">
+              <button v-for="it in miotItems" :key="it.m"
+                class="flex flex-col items-center gap-1 p-2 rounded-[4px] border border-line hover:border-primary hover:bg-raised transition-colors"
+                :title="it.b + ' · ' + it.n + ' · ' + it.m"
+                @click="pickMiot(it)">
+                <img :src="it.i" class="w-10 h-10 object-contain" loading="lazy" @error="e => e.target.style.opacity = 0.2" />
+                <span class="text-[9px] text-faint truncate w-full text-center">{{ it.n }}</span>
+              </button>
+            </div>
+          </div>
+          <div class="flex items-center justify-between gap-2 px-4 py-2 border-t border-line shrink-0 text-[11px] text-muted">
+            <span>第 {{ miotPage }} / {{ miotPages }} 页 · 共 {{ miotTotal }} 个</span>
+            <div class="flex gap-2">
+              <button class="btn h-7 px-2 text-[11px]" :disabled="miotPage <= 1 || miotBusy" @click="miotGoPage(-1)">上一页</button>
+              <button class="btn h-7 px-2 text-[11px]" :disabled="miotPage >= miotPages || miotBusy" @click="miotGoPage(1)">下一页</button>
+            </div>
+          </div>
+        </template>
+      </div>
+    </div>
+  </div>
+</template>

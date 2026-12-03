@@ -1,0 +1,42 @@
+# BE7000 Console —— NAS 备份同步配置（模板）
+#
+# 用法：复制为 /data/monitor/nas.conf 并 chmod 600，把下面各项改成你自己的。
+#   cp nas.conf.example /data/monitor/nas.conf && chmod 600 /data/monitor/nas.conf
+# 改完不用重启：下一次自动备份（每天 03:35）或面板「立即同步」即生效。
+#
+# 支持三种传输：
+#   webdav  —— 飞牛 NAS / 群晖 / Nextcloud 等的 WebDAV 共享
+#   ftp     —— 同一共享的 FTP 入口
+#   both    —— WebDAV 优先，不可达时自动回落 FTP（推荐）
+
+ENABLED=1
+TYPE=both
+
+# ---- WebDAV ----
+# 注意：地址里的中文必须写成百分号编码。下面是「路由器备份」四个字的编码结果；
+# 如果你的共享名不同，可用浏览器开发者工具或 `printf` 手工编码。
+#   路由器备份 → %E8%B7%AF%E7%94%B1%E5%99%A8%E5%A4%87%E4%BB%BD
+DAV_BASE=http://192.168.1.100:5005/%E8%B7%AF%E7%94%B1%E5%99%A8%E5%A4%87%E4%BB%BD
+DAV_USER=youruser
+DAV_PASS='yourpassword'
+
+# ---- FTP（同一共享）----
+FTP_HOST=192.168.1.100
+FTP_PORT=21
+FTP_DIR=/%E8%B7%AF%E7%94%B1%E5%99%A8%E5%A4%87%E4%BB%BD
+FTP_USER=youruser
+FTP_PASS='yourpassword'
+
+# ---- 保留策略 ----
+KEEP_DAILY=14
+KEEP_WEEKLY=4
+
+# ---- 上传内容 ----
+# PUSH=all     上传整套（manifest/meta/payload/restore/...）
+# PUSH=payload 只上传 payload（省空间，但远端无法直接校验）
+PUSH=all
+REMOTE_ROOT=be7000
+
+# ---- 整包快照（方便在没有 WebDAV 客户端的设备上下载）----
+PACK_TAR=1
+KEEP_PACKS=6

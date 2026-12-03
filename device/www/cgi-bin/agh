@@ -1,0 +1,30 @@
+#!/bin/sh
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+
+p=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*p=\([^&]*\).*/\1/p' \
+  | sed -e 's/%2F/\//g' -e 's/%3F/?/g' -e 's/%3D/=/g' -e 's/%26/\&/g' -e 's/%20/ /g')
+case "$p" in
+  /control/*) ;;
+  *) printf '{"error":"bad path"}'; exit 0 ;;
+esac
+
+AUTH="$HTTP_AUTHORIZATION"
+
+if [ "$REQUEST_METHOD" = "POST" ]; then
+  body=$(cat)
+  curl -s -m 30 -X POST -H "Authorization: $AUTH" -H 'Content-Type: application/json' -d "$body" "http://127.0.0.1:3000$p"
+else
+  curl -s -m 30 -H "Authorization: $AUTH" "http://127.0.0.1:3000$p"
+fi

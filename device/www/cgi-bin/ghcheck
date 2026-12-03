@@ -1,0 +1,37 @@
+#!/bin/sh
+printf 'Content-Type: text/html; charset=utf-8\r\n'
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+CLIENT="$REMOTE_ADDR"
+UA="$HTTP_USER_AGENT"
+cat <<EOF
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GitHub 连通性自检</title>
+<style>body{background:#0b0f14;color:#e6edf3;font-family:system-ui,-apple-system,sans-serif;padding:18px;line-height:1.7}
+h2{font-size:17px;margin:18px 0 8px}pre{background:#121821;border:1px solid #1f2a37;border-radius:8px;padding:12px;font-size:12px;overflow:auto;white-space:pre-wrap}
+.ok{color:#22c55e}.bad{color:#f87171}.dim{color:#8b98a9}</style></head><body>
+<h2>GitHub 连通性自检</h2>
+<pre>你的 IP : $CLIENT
+浏览器  : $UA</pre>
+EOF
+echo "<h2>1. 路由器 DNS 解析 github.com</h2><pre>"
+nslookup github.com 127.0.0.1 2>/dev/null | tail -5 | sed 's/&/&amp;/g'
+echo "</pre>"
+echo "<h2>2. 路由器直连 GitHub</h2><pre>"
+for u in https://github.com https://raw.githubusercontent.com/octocat/Hello-World/master/README; do
+  r=$(curl -s -o /dev/null -m 10 -w '%{http_code} %{time_total}s' "$u" 2>/dev/null)
+  echo "$u -> $r"
+done
+echo "</pre>"
+echo "<h2>3. 当前生效的 GitHub 规则</h2><pre>"
+curl -s -m 5 http://127.0.0.1:9999/rules 2>/dev/null | head -c 400 | sed 's/},{/},\n{/g'
+echo "</pre>"
+echo "<h2>4. 你的网段</h2><pre>"
+case "$CLIENT" in
+  @LAN@.*) echo "@LAN@.x —— 主网段，透明代理生效" ;;
+  192.168.32.*) echo "192.168.32.x —— 子网段（AP/访客），检查网关是否指向本机" ;;
+  *) echo "其它网段" ;;
+esac
+echo "</pre>"
+echo "<p class=dim>如果第 2 步是 200 而手机浏览器仍打不开，问题在手机侧（私人 DNS / 代理 App / 浏览器 DoH）。</p>"
+echo "</body></html>"

@@ -1,0 +1,58 @@
+#!/bin/sh
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+
+tok=${HTTP_AUTHORIZATION#Bearer }
+AUTH=/tmp/xq_live.auth
+now=$(date +%s)
+ok=0
+if [ -f "$AUTH" ]; then
+  ats=$(cut -f1 "$AUTH" 2>/dev/null); atok=$(cut -f2 "$AUTH" 2>/dev/null)
+  if [ "$atok" = "$tok" ] && [ -n "$ats" ] && [ $((now - ats)) -lt 300 ]; then ok=1; fi
+fi
+if [ $ok -ne 1 ] && [ -n "$tok" ]; then
+  c=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+  if [ "$c" = "200" ]; then ok=1; printf '%s\t%s\n' "$now" "$tok" > "$AUTH"; fi
+fi
+if [ $ok -ne 1 ]; then printf '{"ok":false,"code":401}'; exit 0; fi
+
+LIB=@USB@/devicons-lib
+MAN="$LIB/manifest.tsv"
+
+action=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*action=\([a-z]*\).*/\1/p')
+
+if [ "$action" = "list" ]; then
+  if [ ! -f "$MAN" ]; then printf '{"ok":true,"items":[],"msg":"图标库未安装"}'; exit 0; fi
+  printf '{"ok":true,"total":%s,"items":[' "$(wc -l < "$MAN")"
+  first=1
+  while IFS='|' read -r f b n; do
+    [ -z "$f" ] && continue
+    [ -f "$LIB/$f" ] || continue
+    [ $first -eq 0 ] && printf ','
+    first=0
+    printf '{"f":"%s","b":"%s","n":"%s"}' "$f" "$b" "$n"
+  done < "$MAN"
+  printf ']}'
+  exit 0
+fi
+
+# 校验某个文件是否存在
+if [ "$action" = "check" ]; then
+  f=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*f=\([^&]*\).*/\1/p')
+  case "$f" in ""|*/*|*..*) printf '{"ok":false}'; exit 0 ;; esac
+  if [ -f "$LIB/$f" ]; then printf '{"ok":true,"exists":true}'; else printf '{"ok":true,"exists":false}'; fi
+  exit 0
+fi
+
+printf '{"ok":false,"msg":"unknown action"}'

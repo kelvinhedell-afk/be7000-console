@@ -1,0 +1,159 @@
+#!/bin/sh
+ROOT=@USB@/docker
+DC=@USB@/docker/cli-plugins/docker-compose
+DOCKER=@USB@/mi_docker/docker-binaries/docker
+
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+
+tok=${HTTP_AUTHORIZATION#Bearer }
+ok=0
+if [ -n "$tok" ]; then
+  c=$(curl -s -o /dev/null -m 8 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+  [ "$c" = "200" ] && ok=1
+fi
+if [ $ok -ne 1 ]; then
+  printf '{"ok":false,"code":401,"msg":"unauthorized"}'
+  exit 0
+fi
+
+esc() { printf '%s' "$1" | tr -d '\000-\011\013-\037\177' | awk '{ gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); printf "%s\\n", $0 }'; }
+
+body=""
+if [ "$REQUEST_METHOD" = "POST" ]; then body=$(cat); fi
+
+param() {
+  v=$(printf '%s' "$body" | sed -n "s/.*$1=\([^&]*\).*/\1/p")
+  if [ -z "$v" ]; then v=$(printf '%s' "$QUERY_STRING" | sed -n "s/.*$1=\([^&]*\).*/\1/p"); fi
+  printf '%s' "$v"
+}
+
+decode_yaml() {
+  printf '%s' "$1" | sed -e 's/%2B/+/g' -e 's/%2F/\//g' -e 's/%3D/=/g' | base64 -d 2>/dev/null
+}
+
+action=$(param action)
+proj=$(param proj)
+case "$proj" in ""|*..*|*/*) proj="" ;; esac
+dir="$ROOT/$proj"
+
+case "$action" in
+  list)
+    printf '['
+    first=1
+    for f in $ROOT/*/docker-compose.yml; do
+      [ -f "$f" ] || continue
+      d=${f%/docker-compose.yml}
+      name=${d##*/}
+      running=$("$DOCKER" ps --filter "label=com.docker.compose.project=$name" --format '{{.State}}' 2>/dev/null | wc -l)
+      total=$("$DOCKER" ps -a --filter "label=com.docker.compose.project=$name" --format '{{.State}}' 2>/dev/null | wc -l)
+      if [ $first -eq 1 ]; then first=0; else printf ','; fi
+      printf '{"name":"%s","running":%s,"total":%s}' "$name" "$running" "$total"
+    done
+    printf ']'
+    ;;
+
+  dirs)
+    printf '['
+    first=1
+    for d in $ROOT/*/; do
+      [ -d "$d" ] || continue
+      n=${d%/}; n=${n##*/}
+      case "$n" in cli-plugins|docker-config) continue ;; esac
+      if [ -f "$d/docker-compose.yml" ]; then has=1; else has=0; fi
+      if [ $first -eq 1 ]; then first=0; else printf ','; fi
+      printf '{"name":"%s","hasYaml":%s}' "$n" "$has"
+    done
+    printf ']'
+    ;;
+
+  containers)
+    if [ -z "$proj" ] || [ ! -f "$dir/docker-compose.yml" ]; then printf '{"ok":false,"msg":"not found"}'; exit 0; fi
+    printf '['
+    first=1
+    out=$("$DOCKER" ps -a --filter "label=com.docker.compose.project=$proj" --format '{{.Names}}|{{.State}}|{{.Status}}|{{.Image}}' 2>/dev/null)
+    printf '%s\n' "$out" | while IFS='|' read -r n s st img; do
+      [ -z "$n" ] && continue
+      if [ $first -eq 1 ]; then first=0; else printf ','; fi
+      printf '{"name":"%s","state":"%s","status":"%s","image":"%s"}' "$n" "$s" "$(esc "$st")" "$img"
+    done
+    printf ']'
+    ;;
+
+  yaml)
+    if [ -z "$proj" ] || [ ! -f "$dir/docker-compose.yml" ]; then printf '{"ok":false,"msg":"not found"}'; exit 0; fi
+    printf '{"ok":true,"content":"%s"}' "$(esc "$(cat "$dir/docker-compose.yml")")"
+    ;;
+
+  logs)
+    if [ -z "$proj" ] || [ ! -f "$dir/docker-compose.yml" ]; then printf '{"ok":false,"msg":"not found"}'; exit 0; fi
+    lines=$(param lines)
+    case "$lines" in ""|*[!0-9]*) lines=100 ;; esac
+    out=$(cd "$dir" && "$DC" logs --tail "$lines" 2>&1)
+    printf '{"ok":true,"out":"%s"}' "$(esc "$out")"
+    ;;
+
+  up|down|restart|pull)
+    if [ -z "$proj" ] || [ ! -f "$dir/docker-compose.yml" ]; then printf '{"ok":false,"msg":"not found"}'; exit 0; fi
+    case "$action" in
+      up) out=$(cd "$dir" && "$DC" up -d 2>&1); code=$? ;;
+      down) out=$(cd "$dir" && "$DC" down 2>&1); code=$? ;;
+      restart) out=$(cd "$dir" && "$DC" restart 2>&1); code=$? ;;
+      pull) out=$(cd "$dir" && "$DC" pull 2>&1); code=$? ;;
+    esac
+    if [ "$code" -eq 0 ]; then r=true; else r=false; fi
+    printf '{"ok":%s,"code":%s,"msg":"%s"}' "$r" "$code" "$(esc "$(printf '%s' "$out" | tail -4)")"
+    ;;
+
+  save)
+    if [ -z "$proj" ] || [ ! -f "$dir/docker-compose.yml" ]; then printf '{"ok":false,"msg":"not found"}'; exit 0; fi
+    content=$(decode_yaml "$(param yaml)")
+    if [ -z "$content" ]; then printf '{"ok":false,"msg":"empty yaml"}'; exit 0; fi
+    printf '%s\n' "$content" > "$dir/docker-compose.yml"
+    printf '{"ok":true,"msg":"saved"}'
+    ;;
+
+  create)
+    name=$(param name)
+    start=$(param start)
+    dsel=$(param dir)
+    case "$name" in ""|*[!a-zA-Z0-9_-]*) printf '{"ok":false,"msg":"invalid name"}'; exit 0 ;; esac
+    [ -z "$dsel" ] && dsel="$name"
+    case "$dsel" in ""|*..*|*/*) printf '{"ok":false,"msg":"invalid dir"}'; exit 0 ;; esac
+    ndir="$ROOT/$dsel"
+    mkdir -p "$ndir" || { printf '{"ok":false,"msg":"mkdir failed"}'; exit 0; }
+    if [ ! -f "$ndir/docker-compose.yml" ]; then
+      content=$(decode_yaml "$(param yaml)")
+      if [ -z "$content" ]; then printf '{"ok":false,"msg":"yaml required"}'; exit 0; fi
+      printf '%s\n' "$content" > "$ndir/docker-compose.yml"
+    fi
+    if [ "$start" = "1" ]; then
+      ( cd "$ndir" && "$DC" up -d > "/tmp/compose-up-$dsel.log" 2>&1 & )
+      printf '{"ok":true,"started":true,"dir":"%s"}' "$dsel"
+    else
+      printf '{"ok":true,"started":false,"dir":"%s"}' "$dsel"
+    fi
+    ;;
+
+  delete)
+    if [ -z "$proj" ] || [ ! -f "$dir/docker-compose.yml" ]; then printf '{"ok":false,"msg":"not found"}'; exit 0; fi
+    out=$(cd "$dir" && "$DC" down 2>&1)
+    rm -rf "$dir"
+    printf '{"ok":true,"msg":"%s"}' "$(esc "$(printf '%s' "$out" | tail -3)")"
+    ;;
+
+  *)
+    printf '{"ok":false,"msg":"unknown action"}'
+    ;;
+esac

@@ -1,0 +1,83 @@
+#!/bin/sh
+printf 'Content-Type: application/json\r\n'
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Methods: GET, OPTIONS\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf '\r\n'
+  exit 0
+fi
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+awk '
+BEGIN { nc = 0; zt = 0 }
+FILENAME == "/proc/stat" {
+  if ($1 == "cpu") { tot = 0; for (i = 2; i <= 9; i++) tot += $i; ct0 = tot; ci0 = $5 }
+  else if ($1 ~ /^cpu[0-9]+$/) { t = 0; for (i = 2; i <= 9; i++) t += $i; ct[nc] = t; ci[nc] = $5; nc++ }
+  next
+}
+FILENAME == "/proc/meminfo" {
+  if ($1 == "MemTotal:") mt = $2
+  else if ($1 == "MemAvailable:") ma = $2
+  else if ($1 == "SwapTotal:") st = $2
+  else if ($1 == "SwapFree:") sf = $2
+  next
+}
+FILENAME == "/proc/loadavg" { l1 = $1; l5 = $2; l15 = $3; split($4, pp, "/"); runp = pp[1]; allp = pp[2]; next }
+FILENAME == "/proc/uptime" { up = $1; next }
+FILENAME == "/proc/diskstats" { if ($3 == "sda") { dr = $6; dw = $10 } next }
+FILENAME == "/proc/net/dev" {
+  if ($0 ~ /eth[0-3]:/) {
+    line = $0; sub(/^[ \t]+/, "", line);
+    split(line, f, ":"); name = f[1];
+    split(f[2], v, " ");
+    net = net sprintf(",\"%s\":{\"rx\":%s,\"tx\":%s}", name, v[1], v[9]);
+  }
+  next
+}
+FILENAME ~ /thermal_zone.*\/temp$/ {
+  n = split(FILENAME, p, "/");
+  z = p[n-1]; gsub(/[^0-9]/, "", z);
+  t = $1 + 0; if (t > 1000) t = t / 1000;
+  tz[zt] = z + 0; tv[zt] = t; zt++;
+  if (t > tmax) tmax = t;
+  next
+}
+END {
+  printf "{\"cpu\":{\"total\":%d,\"idle\":%d}", ct0, ci0;
+  printf ",\"mem\":{\"total\":%d,\"available\":%d,\"swap_total\":%d,\"swap_free\":%d}", mt, ma, st, sf;
+  printf ",\"load\":{\"l1\":%s,\"l5\":%s,\"l15\":%s,\"run\":%s,\"procs\":%s}", l1, l5, l15, runp, allp;
+  printf ",\"uptime\":%d", up;
+  printf ",\"disk\":{\"r\":%s,\"w\":%s}", dr, dw;
+  printf ",\"temp\":%d", tmax;
+  printf "%s", net;
+  printf ",\"cores\":[";
+  for (i = 0; i < nc; i++) { printf "%s{\"total\":%d,\"idle\":%d}", (i ? "," : ""), ct[i], ci[i] }
+  printf "]";
+  printf ",\"temps\":[";
+  for (i = 0; i < zt; i++) { printf "%s{\"zone\":%d,\"t\":%d}", (i ? "," : ""), tz[i], tv[i] }
+  printf "]";
+}' /proc/stat /proc/meminfo /proc/loadavg /proc/uptime /proc/diskstats /proc/net/dev /sys/class/thermal/thermal_zone*/temp
+set -- /sys/fs/cgroup/docker/*/cpuacct.usage
+if [ -f "$1" ]; then
+  awk '
+  BEGIN { printf ",\"ctr\":{" }
+  FNR == 1 {
+    n = split(FILENAME, p, "/");
+    short = substr(p[n-1], 1, 12);
+    if (FILENAME ~ /cpuacct\.usage$/) { cpu[short] = $1 } else { mem[short] = $1 }
+    seen[short] = 1;
+  }
+  END {
+    first = 1;
+    for (k in seen) {
+      printf "%s\"%s\":{\"cpu\":%s,\"mem\":%s}", (first ? "" : ","), k, cpu[k] + 0, mem[k] + 0;
+      first = 0;
+    }
+    printf "}"
+  }' /sys/fs/cgroup/docker/*/cpuacct.usage /sys/fs/cgroup/docker/*/memory.usage_in_bytes
+else
+  printf ',"ctr":{}'
+fi
+printf '}\n'

@@ -1,0 +1,307 @@
+[
+ {
+  "id": "douyin",
+  "name": "抖音",
+  "pkg": "com.ss.android.ugc.aweme",
+  "domains": [
+   "douyin.com",
+   "amemv.com",
+   "douyinpic.com",
+   "douyincdn.com",
+   "iesdouyin.com"
+  ]
+ },
+ {
+  "id": "toutiao",
+  "name": "今日头条",
+  "pkg": "com.ss.android.article.news",
+  "domains": [
+   "toutiao.com",
+   "snssdk.com",
+   "pstatp.com",
+   "toutiaoimg.com"
+  ]
+ },
+ {
+  "id": "kuaishou",
+  "name": "快手",
+  "pkg": "com.smile.gifmaker",
+  "domains": [
+   "kuaishou.com",
+   "gifshow.com",
+   "kwaicdn.com",
+   "yximgs.com"
+  ]
+ },
+ {
+  "id": "wechat",
+  "name": "微信",
+  "pkg": "com.tencent.mm",
+  "domains": [
+   "weixin.qq.com",
+   "wx.qq.com",
+   "weixinbridge.com",
+   "wechat.com"
+  ]
+ },
+ {
+  "id": "qq",
+  "name": "QQ",
+  "pkg": "com.tencent.mobileqq",
+  "domains": [
+   "qq.com",
+   "qpic.cn",
+   "gtimg.cn",
+   "qlogo.cn"
+  ]
+ },
+ {
+  "id": "taobao",
+  "name": "淘宝",
+  "pkg": "com.taobao.taobao",
+  "domains": [
+   "taobao.com",
+   "tmall.com",
+   "alicdn.com",
+   "taobaocdn.com"
+  ]
+ },
+ {
+  "id": "jd",
+  "name": "京东",
+  "pkg": "com.jingdong.app.mall",
+  "domains": [
+   "jd.com",
+   "360buyimg.com",
+   "jdcloud.com"
+  ]
+ },
+ {
+  "id": "pdd",
+  "name": "拼多多",
+  "pkg": "com.xunmeng.pinduoduo",
+  "domains": [
+   "pinduoduo.com",
+   "yangkeduo.com",
+   "pddpic.com"
+  ]
+ },
+ {
+  "id": "xhs",
+  "name": "小红书",
+  "pkg": "com.xingin.xhs",
+  "domains": [
+   "xiaohongshu.com",
+   "xhscdn.com",
+   "xhslink.com"
+  ]
+ },
+ {
+  "id": "weibo",
+  "name": "微博",
+  "pkg": "com.sina.weibo",
+  "domains": [
+   "weibo.com",
+   "weibo.cn",
+   "sinaimg.cn"
+  ]
+ },
+ {
+  "id": "bilibili",
+  "name": "哔哩哔哩",
+  "pkg": "tv.danmaku.bili",
+  "domains": [
+   "bilibili.com",
+   "bilivideo.com",
+   "hdslb.com",
+   "biligame.com"
+  ]
+ },
+ {
+  "id": "iqiyi",
+  "name": "爱奇艺",
+  "pkg": "com.qiyi.video",
+  "domains": [
+   "iqiyi.com",
+   "qiyi.com",
+   "iqiyipic.com"
+  ]
+ },
+ {
+  "id": "youku",
+  "name": "优酷",
+  "pkg": "com.youku.phone",
+  "domains": [
+   "youku.com",
+   "ykimg.com",
+   "alikunlun.com"
+  ]
+ },
+ {
+  "id": "netease_music",
+  "name": "网易云音乐",
+  "pkg": "com.netease.cloudmusic",
+  "domains": [
+   "music.163.com",
+   "126.net",
+   "163yun.com"
+  ]
+ },
+ {
+  "id": "coolapk",
+  "name": "酷安",
+  "pkg": "com.coolapk.market",
+  "domains": [
+   "coolapk.com",
+   "coolapkmarket.com"
+  ]
+ },
+ {
+  "id": "genshin",
+  "name": "原神",
+  "pkg": "com.miHoYo.Yuanshen",
+  "domains": [
+   "mihoyo.com",
+   "hoyoverse.com",
+   "yuanshen.com",
+   "mihoyogift.com"
+  ]
+ },
+ {
+  "id": "steam",
+  "name": "Steam",
+  "pkg": "com.valvesoftware.android.steam.community",
+  "domains": [
+   "steampowered.com",
+   "steamstatic.com",
+   "steamcommunity.com"
+  ]
+ },
+ {
+  "id": "telegram",
+  "name": "Telegram",
+  "pkg": "org.telegram.messenger",
+  "domains": [
+   "telegram.org",
+   "t.me",
+   "telegram-cdn.org",
+   "tdesktop.com"
+  ]
+ },
+ {
+  "id": "youtube",
+  "name": "YouTube",
+  "pkg": "com.google.android.youtube",
+  "domains": [
+   "youtube.com",
+   "ytimg.com",
+   "googlevideo.com",
+   "youtu.be"
+  ]
+ },
+ {
+  "id": "tiktok",
+  "name": "TikTok",
+  "pkg": "com.zhiliaoapp.musically",
+  "domains": [
+   "tiktok.com",
+   "tiktokcdn.com",
+   "tiktokv.com"
+  ]
+ },
+ {
+  "id": "netflix",
+  "name": "Netflix",
+  "pkg": "com.netflix.mediaclient",
+  "domains": [
+   "netflix.com",
+   "nflxvideo.net",
+   "nflxext.com"
+  ]
+ },
+ {
+  "id": "facebook",
+  "name": "Facebook",
+  "pkg": "com.facebook.katana",
+  "domains": [
+   "facebook.com",
+   "fbcdn.net",
+   "fb.com"
+  ]
+ },
+ {
+  "id": "instagram",
+  "name": "Instagram",
+  "pkg": "com.instagram.android",
+  "domains": [
+   "instagram.com",
+   "cdninstagram.com"
+  ]
+ },
+ {
+  "id": "twitter",
+  "name": "X (Twitter)",
+  "pkg": "com.twitter.android",
+  "domains": [
+   "twitter.com",
+   "x.com",
+   "twimg.com"
+  ]
+ },
+ {
+  "id": "whatsapp",
+  "name": "WhatsApp",
+  "pkg": "com.whatsapp",
+  "domains": [
+   "whatsapp.com",
+   "whatsapp.net"
+  ]
+ },
+ {
+  "id": "dingtalk",
+  "name": "钉钉",
+  "pkg": "com.alibaba.android.rimet",
+  "domains": [
+   "dingtalk.com",
+   "dingtalkapps.com",
+   "alibaba.com"
+  ]
+ },
+ {
+  "id": "alipay",
+  "name": "支付宝",
+  "pkg": "com.eg.android.AlipayGphone",
+  "domains": [
+   "alipay.com",
+   "alipayobjects.com",
+   "alicdn.com"
+  ]
+ },
+ {
+  "id": "zhihu",
+  "name": "知乎",
+  "pkg": "com.zhihu.android",
+  "domains": [
+   "zhihu.com",
+   "zhimg.com"
+  ]
+ },
+ {
+  "id": "xunlei",
+  "name": "迅雷",
+  "pkg": "com.xunlei.downloadprovider",
+  "domains": [
+   "xunlei.com",
+   "xunleicdn.com"
+  ]
+ },
+ {
+  "id": "netease_news",
+  "name": "网易新闻",
+  "pkg": "com.netease.newsreader.activity",
+  "domains": [
+   "163.com",
+   "126.net"
+  ]
+ }
+]

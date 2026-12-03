@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AdGuard 一键控制台</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif; background:#f2f4f7; color:#222; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 20px 16px 40px; }
+  h1 { font-size: 20px; margin: 6px 0 16px; }
+  .card { background:#fff; border-radius:10px; padding:16px 18px; margin-bottom:14px; box-shadow:0 1px 3px rgba(0,0,0,.06); }
+  .row { display:flex; flex-wrap:wrap; gap:12px; }
+  .stat { flex:1 1 120px; background:#f7f9fc; border-radius:8px; padding:10px 12px; }
+  .stat .k { color:#888; font-size:12px; }
+  .stat .v { font-size:22px; font-weight:600; margin-top:2px; }
+  .btn { display:inline-block; border:0; border-radius:8px; padding:12px 18px; font-size:15px; cursor:pointer; color:#fff; }
+  .btn.primary { background:#1f8a4c; }
+  .btn.blue { background:#1677ff; }
+  .btn.gray { background:#8c8c8c; }
+  .btn:disabled { opacity:.55; cursor:default; }
+  .btn.small { padding:8px 12px; font-size:13px; }
+  input { padding:10px 12px; border:1px solid #d9d9d9; border-radius:8px; font-size:14px; width: 100%; }
+  .muted { color:#888; font-size:12px; }
+  .pill { display:inline-block; padding:2px 10px; border-radius:20px; font-size:12px; }
+  .on { background:#e7f7ee; color:#1f8a4c; }
+  .off { background:#fdecec; color:#d93026; }
+  .list div { padding:7px 0; border-bottom:1px dashed #eee; display:flex; justify-content:space-between; font-size:13px; }
+  .msg { margin-top:10px; font-size:13px; }
+  #login input { margin-bottom:10px; }
+  .hide { display:none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>AdGuard 一键控制台 <span class="muted" id="hostTag"></span></h1>
+
+  <div class="card" id="login">
+    <div style="font-weight:600;margin-bottom:8px">登录 AdGuard（只需一次）</div>
+    <input id="u" placeholder="用户名" value="" autocomplete="username">
+    <input id="p" type="password" placeholder="密码" autocomplete="current-password">
+    <button class="btn primary" id="loginBtn">登录</button>
+    <div class="msg" id="loginMsg"></div>
+  </div>
+
+  <div id="main" class="hide">
+    <div class="card">
+      <div class="row">
+        <div class="stat"><div class="k">防护状态</div><div class="v" id="prot">--</div></div>
+        <div class="stat"><div class="k">总查询</div><div class="v" id="queries">--</div></div>
+        <div class="stat"><div class="k">已拦截</div><div class="v" id="blocked">--</div></div>
+        <div class="stat"><div class="k">拦截率</div><div class="v" id="rate">--</div></div>
+      </div>
+      <div class="muted" style="margin-top:10px" id="filterInfo">规则：--</div>
+    </div>
+
+    <div class="card">
+      <div style="font-weight:600;margin-bottom:12px">常用操作</div>
+      <div class="row">
+        <button class="btn primary" id="refreshBtn">🔄 立即更新拦截规则</button>
+        <button class="btn blue" id="openBtn">🛡 打开完整界面</button>
+        <button class="btn gray" id="logoutBtn">退出登录</button>
+      </div>
+      <div class="msg" id="opMsg"></div>
+    </div>
+
+    <div class="card">
+      <div style="font-weight:600;margin-bottom:8px">快速放行（网站打不开时用）</div>
+      <div class="row" style="align-items:center">
+        <div style="flex:1 1 260px"><input id="domain" placeholder="输入域名，例如 image.example.com"></div>
+        <button class="btn primary" id="allowBtn">加入白名单</button>
+      </div>
+      <div class="muted" style="margin-top:8px">会添加规则 <code>@@||域名^</code>，立即生效，无需重启。</div>
+      <div class="msg" id="allowMsg"></div>
+    </div>
+
+    <div class="card">
+      <div style="font-weight:600;margin-bottom:8px">当前白名单</div>
+      <div class="list" id="rulesList"><div class="muted">加载中…</div></div>
+    </div>
+
+    <div class="card">
+      <div style="font-weight:600;margin-bottom:8px">拦截最多的域名</div>
+      <div class="list" id="topList"><div class="muted">加载中…</div></div>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  var API = "/cgi-bin/agh?p=";
+  var KEY = "agh_cred";
+  var cred = localStorage.getItem(KEY) || "";
+  var el = function (id) { return document.getElementById(id); };
+  document.getElementById("hostTag").textContent = location.host;
+
+  function api(path, opt) {
+    opt = opt || {};
+    var h = { "Authorization": "Basic " + cred };
+    if (opt.body) { h["Content-Type"] = "application/json"; }
+    return fetch(API + encodeURIComponent(path), {
+      method: opt.method || "GET",
+      headers: h,
+      body: opt.body ? JSON.stringify(opt.body) : undefined,
+      cache: "no-store"
+    }).then(function (r) {
+      if (r.status === 401 || r.status === 403) { throw new Error("AUTH"); }
+      return r.json();
+    });
+  }
+
+  function showLogin() {
+    el("login").classList.remove("hide");
+    el("main").classList.add("hide");
+  }
+  function showMain() {
+    el("login").classList.add("hide");
+    el("main").classList.remove("hide");
+  }
+
+  function loadAll() {
+    api("/control/status").then(function (s) {
+      el("prot").innerHTML = s.protection_enabled ? '<span class="pill on">保护中</span>' : '<span class="pill off">已暂停</span>';
+    }).catch(function (e) { if (e.message === "AUTH") { showLogin(); } });
+
+    api("/control/stats").then(function (st) {
+      var q = st.num_dns_queries || 0, b = st.num_blocked_filtering || 0;
+      el("queries").textContent = q;
+      el("blocked").textContent = b;
+      el("rate").textContent = q ? ((b / q) * 100).toFixed(1) + "%" : "0%";
+      var top = st.top_blocked_domains || [];
+      var box = el("topList");
+      if (!top.length) { box.innerHTML = '<div class="muted">暂无拦截记录</div>'; return; }
+      box.innerHTML = "";
+      top.slice(0, 10).forEach(function (d) {
+        var div = document.createElement("div");
+        var n = document.createElement("span"); n.textContent = d[0];
+        var c = document.createElement("span"); c.textContent = d[1] + " 次"; c.style.color = "#999";
+        div.appendChild(n); div.appendChild(c); box.appendChild(div);
+      });
+    }).catch(function () { });
+
+    api("/control/filtering/status").then(function (f) {
+      var fl = f.filters || [];
+      var on = fl.filter(function (x) { return x.enabled; });
+      var total = on.reduce(function (a, x) { return a + (x.rules_count || 0); }, 0);
+      el("filterInfo").textContent = "启用列表 " + on.length + " 个 · 规则 " + total + " 条 · 用户规则 " + (f.user_rules || []).length + " 条";
+      var box = el("rulesList");
+      var rules = f.user_rules || [];
+      if (!rules.length) { box.innerHTML = '<div class="muted">暂无白名单规则</div>'; return; }
+      box.innerHTML = "";
+      rules.forEach(function (r) {
+        var div = document.createElement("div");
+        var s = document.createElement("span"); s.textContent = r;
+        var del = document.createElement("button");
+        del.textContent = "删除"; del.className = "btn small gray";
+        del.onclick = function () { removeRule(r); };
+        div.appendChild(s); div.appendChild(del); box.appendChild(div);
+      });
+    }).catch(function () { });
+  }
+
+  function refreshFilters() {
+    el("refreshBtn").disabled = true;
+    el("opMsg").textContent = "正在更新规则…（约 10~60 秒）";
+    api("/control/filtering/refresh", { method: "POST", body: { whitelist: false } })
+      .then(function () { el("opMsg").textContent = "✔ 规则已更新"; })
+      .catch(function (e) { el("opMsg").textContent = "✘ 更新失败：" + e.message; })
+      .then(function () { el("refreshBtn").disabled = false; loadAll(); });
+  }
+
+  function addRule() {
+    var d = (el("domain").value || "").trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+    if (!d || d.indexOf(".") < 0) { el("allowMsg").textContent = "请输入有效域名"; return; }
+    api("/control/filtering/status").then(function (f) {
+      var rules = (f.user_rules || []).slice();
+      var rule = "@@||" + d + "^";
+      if (rules.indexOf(rule) >= 0) { el("allowMsg").textContent = "该域名已在白名单"; return; }
+      rules.push(rule);
+      return api("/control/filtering/set_rules", { method: "POST", body: { rules: rules } });
+    }).then(function () {
+      el("allowMsg").textContent = "✔ 已放行 " + d;
+      el("domain").value = "";
+      loadAll();
+    }).catch(function (e) { el("allowMsg").textContent = "✘ 失败：" + e.message; });
+  }
+
+  function removeRule(rule) {
+    api("/control/filtering/status").then(function (f) {
+      var rules = (f.user_rules || []).filter(function (r) { return r !== rule; });
+      return api("/control/filtering/set_rules", { method: "POST", body: { rules: rules } });
+    }).then(function () { loadAll(); }).catch(function () { });
+  }
+
+  function login() {
+    var u = el("u").value.trim(), p = el("p").value;
+    if (!u || !p) { el("loginMsg").textContent = "请输入用户名和密码"; return; }
+    cred = btoa(unescape(encodeURIComponent(u + ":" + p)));
+    el("loginMsg").textContent = "登录中…";
+    api("/control/status").then(function () {
+      localStorage.setItem(KEY, cred);
+      el("loginMsg").textContent = "";
+      showMain();
+      loadAll();
+    }).catch(function () {
+      el("loginMsg").textContent = "✘ 用户名或密码错误";
+      cred = "";
+    });
+  }
+
+  el("loginBtn").onclick = login;
+  el("refreshBtn").onclick = refreshFilters;
+  el("allowBtn").onclick = addRule;
+  el("domain").addEventListener("keydown", function (e) { if (e.key === "Enter") { addRule(); } });
+  el("openBtn").onclick = function () { window.open("http://" + location.hostname + ":3000/", "_blank"); };
+  el("logoutBtn").onclick = function () { localStorage.removeItem(KEY); cred = ""; showLogin(); };
+
+  if (cred) {
+    api("/control/status").then(function () { showMain(); loadAll(); }).catch(function () { showLogin(); });
+  } else {
+    showLogin();
+  }
+  setInterval(function () { if (!el("main").classList.contains("hide")) { loadAll(); } }, 15000);
+})();
+</script>
+</body>
+</html>

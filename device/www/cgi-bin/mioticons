@@ -1,0 +1,112 @@
+#!/bin/sh
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'; printf 'Content-Length: 0\r\n'; printf '\r\n'; exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+
+tok=${HTTP_AUTHORIZATION#Bearer }
+AUTH=/tmp/xq_live.auth
+now=$(date +%s)
+ok=0
+if [ -f "$AUTH" ]; then
+  ats=$(cut -f1 "$AUTH" 2>/dev/null); atok=$(cut -f2 "$AUTH" 2>/dev/null)
+  if [ "$atok" = "$tok" ] && [ -n "$ats" ] && [ $((now - ats)) -lt 300 ]; then ok=1; fi
+fi
+if [ $ok -ne 1 ] && [ -n "$tok" ]; then
+  c=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+  if [ "$c" = "200" ]; then ok=1; printf '%s\t%s\n' "$now" "$tok" > "$AUTH"; fi
+fi
+if [ $ok -ne 1 ]; then printf '{"ok":false,"code":401}'; exit 0; fi
+
+F=@USB@/devicons-lib/miot_icons.tsv
+B=@USB@/devicons-lib/miot_brands.tsv
+if [ ! -f "$F" ]; then printf '{"ok":true,"items":[],"total":0,"msg":"未安装 miot 图标库"}'; exit 0; fi
+
+p() { printf '%s' "$QUERY_STRING" | sed -n "s/.*$1=\([^&]*\).*/\1/p" | head -1; }
+urldec() {
+  printf '%s' "$1" | awk '{
+    out = ""; n = length($0)
+    for (i = 1; i <= n; i++) {
+      c = substr($0, i, 1)
+      if (c == "%") {
+        h = toupper(substr($0, i + 1, 2))
+        v = index("0123456789ABCDEF", substr(h, 1, 1)) - 1
+        w = index("0123456789ABCDEF", substr(h, 2, 1)) - 1
+        out = out sprintf("%c", v * 16 + w)
+        i += 2
+      } else if (c == "+") { out = out " " } else { out = out c }
+    }
+    printf "%s", out
+  }'
+}
+
+action=$(p action)
+[ -z "$action" ] && action=list
+
+if [ "$action" = "meta" ]; then
+  printf '{"ok":true,"total":%s,"cats":[' "$(wc -l < "$F")"
+  first=1
+  cut -f4 "$F" | sort | uniq -c | sort -rn | while read -r cnt cat; do
+    [ -z "$cat" ] && continue
+    [ $first -eq 0 ] && printf ','
+    first=0
+    printf '{"n":"%s","c":%s}' "$cat" "$cnt"
+  done
+  printf '],"brands":['
+  first=1
+  awk -F'	' '{print $2" "$1}' "$B" 2>/dev/null | sort -rn | head -120 | while read -r bcnt bname; do
+    b="$bname"; c="$bcnt"
+    [ -z "$b" ] && continue
+    [ $first -eq 0 ] && printf ','
+    first=0
+    printf '{"n":"%s","c":%s}' "$b" "$c"
+  done
+  printf ']}'
+  exit 0
+fi
+
+cat=$(urldec "$(p cat)")
+brand=$(urldec "$(p brand)")
+q=$(urldec "$(p q)")
+page=$(p page); case "$page" in ''|*[!0-9]*) page=1 ;; esac
+size=$(p size); case "$size" in ''|*[!0-9]*) size=60 ;; esac
+[ "$page" -lt 1 ] && page=1
+[ "$size" -gt 120 ] && size=120
+skip=$(( (page - 1) * size ))
+
+RES=$(awk -F'	' -v cat="$cat" -v brand="$brand" -v q="$q" '
+  {
+    if (cat != "" && $4 != cat) next
+    if (brand != "" && $3 != brand) next
+    if (q != "") {
+      lq = tolower(q)
+      if (index(tolower($1), lq) == 0 && index(tolower($2), lq) == 0 && index(tolower($3), lq) == 0) next
+    }
+    n++
+  }
+  END { print n+0 }' "$F")
+
+printf '{"ok":true,"total":%s,"page":%s,"size":%s,"items":[' "$RES" "$page" "$size"
+awk -F'	' -v cat="$cat" -v brand="$brand" -v q="$q" -v skip="$skip" -v size="$size" '
+  {
+    if (cat != "" && $4 != cat) next
+    if (brand != "" && $3 != brand) next
+    if (q != "") {
+      lq = tolower(q)
+      if (index(tolower($1), lq) == 0 && index(tolower($2), lq) == 0 && index(tolower($3), lq) == 0) next
+    }
+    idx++
+    if (idx <= skip) next
+    if (shown >= size) exit
+    shown++
+    nm = $2; gsub(/"/, "", nm); gsub(/\\/, "", nm)
+    bd = $3; gsub(/"/, "", bd)
+    printf "%s{\"m\":\"%s\",\"n\":\"%s\",\"b\":\"%s\",\"c\":\"%s\",\"i\":\"%s\"}", (shown>1?",":""), $1, nm, bd, $4, $5
+  }' "$F"
+printf ']}'
