@@ -1,0 +1,207 @@
+# 「正在访问」不对、首屏卡 6–12 秒 —— 复盘与实现
+
+> 这是一次**看起来是 UI 问题、其实是数据源问题**的排查记录。如果你的面板出现下面任意一条，直接跳到对应小节：
+>
+> - 「正在访问」长期只有 GitHub / Telegram 两三个应用，或者永远显示裸域名
+> - 「活跃域名」里全是 `6.ipw.cn`、`ipv6.icanhazip.com`、`ipify.org`、`api.miwifi.com` 这类域名
+> - 首屏偶尔能出数据、随后整页 6–12 秒转圈；应用图标时有时无
+> - 顶部状态条一直显示「数据加载中…」
+
+相关代码：
+| 文件 | 作用 |
+| --- | --- |
+| [`device/www/cgi-bin/visits`](../device/www/cgi-bin/visits) | 新数据源：解析 Clash 真实连接，累加字节，输出 `src/host/bytes` |
+| [`webui/src/apps.js`](../webui/src/apps.js) | 应用识别：最长后缀匹配、后台探测识别、注册域、字节格式化 |
+| [`webui/src/cgi.js`](../webui/src/cgi.js) | CGI 访问层：令牌走 `?k=`，**不带任何非安全列表头**（消除 CORS 预检） |
+| [`webui/src/pages/Overview.vue`](../webui/src/pages/Overview.vue) | 「正在访问 / 活跃域名」按真实流量渲染 |
+| [`webui/src/pages/Behavior.vue`](../webui/src/pages/Behavior.vue) | 终端按字节、上网记录带应用列、看板按流量 |
+| [`device/root/start.sh`](../device/root/start.sh) | uhttpd 参数：`-t 600 -n 16 -N 256 -k 1` |
+
+---
+
+## 1 症状与判定
+
+| 现象 | 说明 |
+| --- | --- |
+| 只有 2–3 个应用，或全是裸域名 | 数据源是 **AdGuard DNS 日志**，不是真实访问；且应用库没加载成功 |
+| 榜单被 `*.ipw.cn` / `icanhazip` / `ipify` / `api.miwifi.com` 刷屏 | 家里某台 NAS 在跑 IPv6 DDNS 探测，几百次心跳把真实访问挤出前 200 条 |
+| 6–12 秒卡死、时好时坏 | **跨源 + 自定义请求头 = CORS 预检**，而预检会毒化 uhttpd 的 keep-alive 连接池（见第 6 节） |
+| 状态条永远「数据加载中…」 | `nowTick` 比 `lastOk` 早几百毫秒 → 秒差算成负数 |
+
+---
+
+## 2 五条根因（全部实测确认）
+
+| # | 根因 | 当时的证据 |
+| --- | --- | --- |
+| 1 | **数据源错**：取 AdGuard 的 DNS 查询日志当「访问记录」 | 2000 条日志里飞牛 NAS 一台占 1585 条 = **79%**，全是 IPv6 DDNS 探测 |
+| 2 | **噪声淹没**：探测域名把真实访问挤出榜单 | 域名 top：`6.ipw.cn` 348 次、`api.miwifi.com` 220、`ipv6.icanhazip.com` 174… |
+| 3 | **应用归属错**：按应用数组顺序取**首个**命中，没有最长后缀优先 | 28 个域名被多个应用共用（`qq.com`、`google.com`、`gtimg.cn`…）→ 归属只是数组顺序的偶然产物 |
+| 4 | **覆盖率仅 36%**：649 个应用里只有 231 个带 `domains` | 其余 418 个应用**永远识别不出来** |
+| 5 | **排序维度错**：按 DNS 出现次数排，不是按真实流量 | 一次 100 KB 与一次 1 MB 的请求算一样重，浏览器心跳轻松排第一 |
+
+> 一句话教训：**DNS 日志看到的是「解析了什么」，不是「用了什么、用了多少」。** 要回答「谁在用什么应用」，必须看连接层的真实字节。
+
+---
+
+## 3 新数据源：`/cgi-bin/visits`
+
+Clash（mihomo）的 `http://127.0.0.1:9999/connections` 里，每条连接都带：
+
+| 字段 | 含义 |
+| --- | --- |
+| `metadata.sourceIP` | 谁（内网 IP） |
+| `metadata.host` / `sniffHost` | 访问哪个域名（SNI） |
+| `upload` / `download` | 真实字节数 |
+
+难点：`/connections` **只列当前打开的连接**，短连接几秒就消失，所以必须**轮询累加**。
+
+### 3.1 数据流
+
+```
+curl -m 4 127.0.0.1:9999/connections
+  -> awk 按 "id":" 切分，取 sourceIP / host / sniffHost / upload / download
+  -> /proc/net/arp + ip -6 neigh 建 IP -> MAC（IPv6 源地址也能折成 MAC）
+  -> 与 /tmp/visits/agg.tsv（src|host -> bytes,last,n）增量合并
+       同一连接 id 只累加「本次字节 - 上次字节」，新 id 累加全量
+  -> 600 秒滑动窗口过期
+  -> 输出 {"ok":true,"ts":…,"win":600,"live":…,"rows":[["<src>","<host>",bytes,last,n],…]}
+```
+
+`rows` 最多 400 条，`live` 是当前活跃连接数。鉴权与其它 CGI 一致：`Authorization` 头或 `?k=<token>` 都行，结果缓存 300 秒到 `/tmp/xq_live.auth`。
+
+### 3.2 为什么按 MAC 而不是 IP
+
+路由器重启、DHCP 续租后 IP 会变；按 MAC 归并才能让「这台手机」的历史连续。IPv6 下的邻居表要用 `ip -6 neigh`（格式 `addr lladdr mac STATE`，**没有 dev 字段**）。
+
+### 3.3 BusyBox 三个坑（写这个脚本时会撞上）
+
+1. `sort -k3,3 -nr` 与 `%012d` + `sort -nr` **都不生效**（BusyBox 版本差异，静默按字典序）→ 排序必须在 `awk` 里自己写选择排序。
+2. `ip -6 neigh` 没有 dev 字段；`ip6tables -L -v -x -n` 的 IPv6 行比 IPv4 少 opt 列，`source` 在**第 7 列**（IPv4 是第 8 列）。
+3. 分发/推包脚本必须**每次从源文件重新生成分片**，否则推的是旧版本 —— 曾因此误判「排序代码失效」。
+
+### 3.4 性能
+
+实测 **0.04–0.07 秒**返回、300–900 字节、`live` 4–31 条。原因是它只读一个 JSON + 两个 TSV，不做任何跨网络查询。
+
+---
+
+## 4 前端识别层 `webui/src/apps.js`
+
+原来是每个页面各写一份错逻辑（三处重复），收敛成单一实现：
+
+| 导出 | 作用 |
+| --- | --- |
+| `isBackground(host)` | 后台探测 / 心跳域名判定：`ipw.cn`、`icanhazip`、`ipify`、`ident.me`、`miwifi`、`mi.com`、`fnnas`、`zhenyunpan`、`argotunnel`、`npmjs`、`pypi`、`push.apple.com`、`fcm` … + 正则 + 纯 IP 直判 |
+| `etld(host)` | 取注册域，含 `com.cn`、`co.uk` 这类多段后缀 |
+| `buildAppIndex(apps)` | 建「域名 → 应用」索引 |
+| `appOfHost(index, host)` | **最长后缀优先**：从完整域名开始逐个剥标签匹配，修掉「首个命中」 |
+| `fmtBytes(n)` | 人类可读字节 |
+| `loadAppCache` / `saveAppCache` | 应用库落 `localStorage('sd_apps_cache')`，冷启动不空白、不闪 |
+
+匹配示例：`api.github.com` → 先试 `api.github.com`，再 `github.com` → 命中 **GitHub**；不会被 `github.io` 之类的先入者抢走。
+
+---
+
+## 5 页面口径
+
+### 5.1 概览
+
+- 「正在访问」= **chip**（应用图标/首字母方块 + 名称 + 真实流量），按字节排序，标题右侧显示「近 10 分钟 · 29.1 MB」。
+- 底部单独一行：「另有后台流量 28.4 MB（系统心跳 / 联网探测 / 自动更新，已隐藏）」——把 NAS 探测从视觉里摘掉，但**不隐瞒**。
+- 「活跃域名」每行：域名 + 流量 + 应用名（或「未识别应用」）+ **归属设备名**。
+- 5 秒轮询 `/visits`，用独立的 4 秒锁，与 activity / apps 互不阻塞。
+
+实测渲染：
+
+```
+正在访问  近 10 分钟 · 29.1 MB
+  Google Drive 205 KB | GitHub 184 KB | Chrome 176 KB | google.com.hk 125 KB | bing.com 18 KB
+
+活跃域名
+  www.google.com            176 KB   Chrome · Kelvinhe
+  github.githubassets.com   161 KB   GitHub · Kelvinhe
+  www.googleapis.com        122 KB   Google Drive · Kelvinhe
+  api.github.com             14 KB   GitHub · Kelvinhe
+```
+
+### 5.2 行为管理
+
+- 终端应用 chip 改为**按真实字节**（原来按 DNS 次数），手机卡片补上流量。
+- 上网记录新增「应用」列；「设备」列从裸 IP 改为设备名；默认**隐藏后台探测**，带开关与「共 53 条（另有 347 条后台探测已隐藏）」。
+- 看板「应用访问分布」改为按流量：圆环从「14 次访问」变成「1.1 MB 流量」，活跃应用 3 款 → 7 款。拿不到 visits 时才回退 DNS 次数，标签也会在「流量 / 次访问」之间切换。
+
+---
+
+## 6 更严重的那条：跨源 + 自定义头 = 预检，而预检毒化 keep-alive
+
+面板在 `:9001`，CGI 在 `:9002`，**跨源**。原来每个请求都带 `Authorization` 头 → 触发 **CORS 预检（OPTIONS）**，请求数凭空翻倍。
+
+而 uhttpd 的 CGI 模式在 OPTIONS 之后**保留 keep-alive 连接但不再响应**；Chrome 把这条「毒化」连接留在连接池里继续派发，于是**整个 origin 的请求队列卡死 6–12 秒**，直到 keepalive 过期才恢复。表现就是：应用库永远为空 → 图标消失 → 「正在访问」退化成裸域名。
+
+### 6.1 A/B 实证
+
+| 条件 | 结果 |
+| --- | --- |
+| 带 `Authorization` 头，2 并发 × 6 轮 | 第 3 轮起**恒定 6004 ms** AbortError（0 字节） |
+| 去掉该头（变成简单请求，无 OPTIONS） | 8 轮 × 2 与 8 轮 × 3 共 **40 个请求 100% 成功，每个 48 ms** |
+
+### 6.2 两条腿的修法
+
+**前端**（`webui/src/cgi.js`）：
+
+- 令牌走 `?k=<token>`，**不再用请求头**；破缓存用 `?t=<时间戳>`。
+- `cgiFetch` 只保留 CORS 安全列表头（`accept`、`accept-language`、`content-language`、`content-type` 的三种表单值），其余一律丢弃。
+- **删掉 `cache:'no-store'`** —— 它会加 `Cache-Control` / `Pragma` 请求头，同样触发预检。
+
+**服务端**（`device/root/start.sh`）：
+
+```sh
+/usr/sbin/uhttpd -p 0.0.0.0:9002 -h /data/monitor/www -x /cgi-bin -I index.html \
+  -t 600 -n 16 -N 256 -k 1
+```
+
+| 参数 | 默认 | 现在 | 为什么 |
+| --- | --- | --- | --- |
+| `-t` 脚本超时 | 60 s | **600 s** | 170 MB 周备上传 + 校验要 2 分钟，60 s 会掐断 |
+| `-n` 并发脚本数 | 3 | **16** | 首屏十几个 CGI 同时发，默认值排队到超时 |
+| `-N` 并发连接数 | 100 | **256** | 同上 |
+| `-k` keep-alive 空闲超时 | 20 s | **1 s** | 毒化连接自己就死得快，显著缩小触发窗口 |
+
+### 6.3 怎么验证「预检归零」
+
+在浏览器 DevTools 里看 Network，筛 `OPTIONS` 应为 0；或用 CDP：
+
+```js
+// Performance.getEntriesByType('resource') 里数 initiatorType / name
+const r = performance.getEntriesByType('resource')
+console.log('req', r.length, 'slow', r.filter(x => x.duration > 1000).length)
+```
+
+本机实测：`{"req":63,"opt":0,"fail":2,"slow":0}`。
+
+> **通用教训**：跨源请求只要带了「非安全列表头」（`Authorization`、`X-*`、`Cache-Control`…）或非简单 `Content-Type`，浏览器就先发 OPTIONS。CGI 型服务器（uhttpd、cgi-bin）对 OPTIONS 的支持普遍很脆，**能塞进 query 参数就别塞头**。
+
+---
+
+## 7 一条容易忽略的局限
+
+Clash 只代理 TCP 22/80/443/8080/8443，**UDP / QUIC 流量不经过它**，所以走 QUIC 的视频（部分 YouTube、抖音）不计入「正在访问」的字节数。需要精确统计时，下一步是在 nftables 侧按 conntrack 兜底。
+
+Clash 挂掉时 `/visits` 返回 `{"ok":false,"err":"clash-unavailable","rows":[]}`，前端会自动回退到 DNS 方案（此时会重新出现后台噪声，但不会白屏）。
+
+---
+
+## 8 自检清单（改完这些地方后逐条过）
+
+| # | 检查 | 期望 |
+| --- | --- | --- |
+| 1 | `curl -s 'http://IP:9002/cgi-bin/visits?k=<token>'` | `{"ok":true,…}`，0.1 s 内，`rows` 非空 |
+| 2 | DevTools Network 筛 OPTIONS | 0 条 |
+| 3 | 概览「正在访问」 | 应用名 + 真实流量，不再只有 GitHub/Telegram |
+| 4 | 概览「活跃域名」 | 带应用名与设备名；后台探测被折叠成一行 |
+| 5 | 行为管理 → 上网记录 | 有「应用」列；「设备」是名字不是 IP；默认隐藏后台探测 |
+| 6 | 行为管理 → 看板圆环 | 显示「x MB 流量」而不是「x 次访问」 |
+| 7 | 顶部状态条 | 「数据实时更新中」，不会长期停在「数据加载中…」 |
+| 8 | 手机 393×851 | 无横向溢出 |
+| 9 | `sh /data/monitor/selftest.sh` | 通过率 100% |
