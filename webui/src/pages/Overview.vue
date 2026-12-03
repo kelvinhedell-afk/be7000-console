@@ -253,16 +253,24 @@ function srcName(src) {
   return c ? devName(c) : k
 }
 
+// QUIC 兜底数据：visits 里由 conntrack 统计的 UDP/443 增量（Clash 的 /connections 只有 TCP）
+const quicRows = computed(() => {
+  const d = visits.value
+  if (!d || !d.ok || !Array.isArray(d.quic)) return []
+  return d.quic.map(q => ({ src: String(q[0] || ''), bytes: Number(q[1]) || 0, last: Number(q[2]) || 0 })).filter(q => q.src && q.bytes > 0)
+})
+
 // 正在访问：按应用聚合真实字节（近 10 分钟窗口）
 const visitAgg = computed(() => {
-  const empty = { apps: [], list: [], hosts: [], bgBytes: 0, total: 0, has: false }
+  const empty = { apps: [], list: [], hosts: [], bgBytes: 0, quicBytes: 0, total: 0, has: false }
   const d = visits.value
-  if (!d || !d.ok || !Array.isArray(d.rows) || !d.rows.length) return empty
+  if (!d || !d.ok || (!Array.isArray(d.rows) || !d.rows.length) && !(Array.isArray(d.quic) && d.quic.length)) return empty
   const agg = new Map()
   const hosts = new Map()
   let bg = 0
   let total = 0
-  for (const r of d.rows) {
+  let quicTotal = 0
+  for (const r of (d.rows || [])) {
     const src = r[0]
     const host = r[1]
     const bytes = Number(r[2]) || 0
@@ -288,6 +296,22 @@ const visitAgg = computed(() => {
     h.devs[src] = (h.devs[src] || 0) + bytes
     if (ts > h.last) h.last = ts
   }
+  // QUIC（UDP/443）合并成一条，归属到设备，不进「活跃域名」（QUIC 的 SNI 是加密的，读不到域名）
+  const qs = quicRows.value
+  if (qs.length) {
+    let e = agg.get('q:quic')
+    if (!e) {
+      e = { key: 'q:quic', app: null, name: 'QUIC 加密流量', cat: '加密流量', icon: false, bytes: 0, devs: {}, hosts: {}, last: 0, quic: true }
+      agg.set('q:quic', e)
+    }
+    for (const q of qs) {
+      e.bytes += q.bytes
+      e.devs[q.src] = (e.devs[q.src] || 0) + q.bytes
+      if (q.last > e.last) e.last = q.last
+      total += q.bytes
+      quicTotal += q.bytes
+    }
+  }
   const list = Array.from(agg.values()).sort((a, b) => b.bytes - a.bytes).map(e => ({
     ...e,
     devList: Object.keys(e.devs).map(srcName),
@@ -297,7 +321,7 @@ const visitAgg = computed(() => {
     ...h,
     devList: Object.keys(h.devs).map(srcName),
   }))
-  return { apps: list.filter(e => e.app).slice(0, 12), list: list.slice(0, 12), hosts: hostList.slice(0, 8), bgBytes: bg, total, has: list.length > 0 }
+  return { apps: list.filter(e => e.app).slice(0, 12), list: list.slice(0, 12), hosts: hostList.slice(0, 8), bgBytes: bg, quicBytes: quicTotal, total, has: list.length > 0 }
 })
 
 // 回退：Clash 不可用时仍用 DNS 日志（8 亿旧逻辑，仅保底）
@@ -536,14 +560,16 @@ onUnmounted(() => {
         <div class="flex flex-wrap gap-2">
           <div v-for="a in visiting" :key="a.key || a.id" class="flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-lg bg-raised border border-line">
             <img v-if="a.icon" :src="ICON + a.id + '.png'" class="w-6 h-6 rounded object-contain" @error="e => e.target.style.visibility = 'hidden'" />
-            <span v-else class="w-6 h-6 rounded bg-surface grid place-items-center text-[10px] text-faint border border-line">{{ (a.name || '?').slice(0, 1) }}</span>
+            <span v-else class="w-6 h-6 rounded bg-surface grid place-items-center text-[10px] text-faint border border-line">{{ a.quic ? '🔒' : (a.name || '?').slice(0, 1) }}</span>
             <span class="text-[12px]">{{ a.name }}</span>
             <span v-if="a.bytes" class="text-[10px] text-faint tabular-nums">{{ fmtBytes(a.bytes) }}</span>
           </div>
           <div v-if="!visiting.length" class="text-[12px] text-faint">最近 10 分钟没有用户访问</div>
         </div>
-        <div v-if="usingVisits && visitAgg.bgBytes" class="mt-2 text-[11px] text-faint">
-          另有后台流量 {{ fmtBytes(visitAgg.bgBytes) }}（系统心跳 / 联网探测 / 自动更新，已隐藏）
+        <div v-if="usingVisits && (visitAgg.bgBytes || visitAgg.quicBytes)" class="mt-2 text-[11px] text-faint">
+          <span v-if="visitAgg.bgBytes">另有后台流量 {{ fmtBytes(visitAgg.bgBytes) }}（系统心跳 / 联网探测 / 自动更新，已隐藏）</span>
+          <span v-if="visitAgg.bgBytes && visitAgg.quicBytes"> · </span>
+          <span v-if="visitAgg.quicBytes">QUIC 加密流量 {{ fmtBytes(visitAgg.quicBytes) }}（UDP/443，由连接表统计，无域名）</span>
         </div>
         </div>
       </div>

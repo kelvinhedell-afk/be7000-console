@@ -184,11 +184,35 @@ console.log('req', r.length, 'slow', r.filter(x => x.duration > 1000).length)
 
 ---
 
-## 7 一条容易忽略的局限
+## 7 QUIC / UDP 443 兜底（conntrack）
 
-Clash 只代理 TCP 22/80/443/8080/8443，**UDP / QUIC 流量不经过它**，所以走 QUIC 的视频（部分 YouTube、抖音）不计入「正在访问」的字节数。需要精确统计时，下一步是在 nftables 侧按 conntrack 兜底。
+Clash 的 `/connections` 主要统计 TCP；走 QUIC 的视频（YouTube、抖音、B 站部分场景）即使被 Clash 的 TUN 接管，也可能不产生可用的 host/字节记录，于是「正在访问」里看不到这部分流量。
 
-Clash 挂掉时 `/visits` 返回 `{"ok":false,"err":"clash-unavailable","rows":[]}`，前端会自动回退到 DNS 方案（此时会重新出现后台噪声，但不会白屏）。
+兜底做法写在 `/cgi-bin/visits` 内部，**不新增进程、不改任何防火墙规则**：
+
+1. 读 `/proc/net/nf_conntrack`，取 `$3 == "udp"` 且 `dport=443` 的会话；
+2. 每个会话按 `客户端IP|源端口` 做键，值 = 双向 `bytes=` 之和；
+3. 与上一次快照做差（首次见到只累加增量，见下面的坑），把增量按 IP 累加进 600 秒窗口；
+4. IP → MAC 走同一个 `ipmac.tsv`，所以前端能显示设备名；
+5. 输出成 `visits` 响应里的 `"quic":[[mac,bytes,ts],...]`，前端合并成一条「QUIC 加密流量」，单独计数、不进「活跃域名」（QUIC 的 SNI 是加密的，读不到域名）。
+
+### 三个必须知道的坑
+
+| 坑 | 现象 | 解法 |
+| --- | --- | --- |
+| **与 Clash 重复计数** | Clash 有时确实会列出 `"network":"udp"` 的连接（`type":"Tun"`，带 host），这部分已经算进 `rows` 了 | 先抓 `/connections`，把 `sourceIP`+`sourcePort` 写成跳过表，conntrack 侧跳过这些会话 |
+| **首次快照 ≠ 新增流量** | 长会话（在线视频）第一次被看到时 `bytes` 可能已几十 MB，直接计入会把陈年字节塞进 10 分钟窗口 | 新键只累加之后的增量；小于 64 KB 的新会话才整笔计入（否则短连接会漏） |
+| **awk 字段分隔符** | conntrack 是空白分隔，`awk -F'\t'` 会让 `$3 == "udp"` 永假，表现是 quic 恒为空 | 这一段不要 `-F'\t'`；IP→MAC 表用默认空白分隔读也能取到 `$1/$2` |
+
+实测（2026-12-04）：打开一个 YouTube 页面，`visits` 的 `quic` 从 `53,481B` 涨到 `82,445B`，概览页出现「🔒 QUIC 加密流量 94 KB」与脚注「QUIC 加密流量 94 KB（UDP/443，由连接表统计，无域名）」，应用分类里多出「加密流量」一档。
+
+### 仍然存在的边界
+
+- QUIC 只有设备级粒度，**没有域名、没有应用归属**（除非抓包解密，不做）；
+- 只统计 UDP 443；UDP 80/8080 的 QUIC 变体、以及 UDP 游戏流量不计；
+- 窗口对齐依赖页面轮询（前端每 5 秒一次），页面关着时增量只在下次打开时累计，不会丢失，但时间会压到那一刻。
+
+Clash 挂掉时 `/visits` 返回 `{"ok":false,"err":"clash-unavailable","rows":[],"quic":[...]}`，前端会自动回退到 DNS 方案（此时会重新出现后台噪声，但不会白屏）。
 
 ---
 

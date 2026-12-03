@@ -49,11 +49,97 @@ touch "$D/agg.tsv" "$D/conn.tsv" 2>/dev/null
   ip -6 neigh show 2>/dev/null | awk '/lladdr/ { for (i = 1; i <= NF; i++) if ($i == "lladdr") print $1 "\t" $(i + 1) }'
 } | tr 'A-F' 'a-f' > "$D/ipmac.tsv" 2>/dev/null
 
+# ============================================================
+# QUIC 兜底：UDP/443 不经 Clash 的 /connections（那里只有 TCP），
+# 所以纯 QUIC 的视频流量在上面这套统计里是完全看不到的。
+# 这里直接读 /proc/net/nf_conntrack 的 UDP 443 会话，
+# 用「同一五元组两次快照的字节差」累加，归到来源设备的 MAC。
+# 只读 /proc，不改任何防火墙规则。
+# ============================================================
+touch "$D/quic.tsv" "$D/qacc.tsv" 2>/dev/null
+
+# 先拿一份 Clash 连接快照：它自己已经统计过的 UDP 会话不能再算一遍
 curl -s -m 4 -o "$D/cur.json" http://127.0.0.1:9999/connections 2>/dev/null
 sz=$(wc -c < "$D/cur.json" 2>/dev/null | tr -d ' ')
 [ -z "$sz" ] && sz=0
+: > "$D/clashudp.tsv"
+if [ "$sz" -ge 20 ]; then
+  tr '{' '\n' < "$D/cur.json" | grep '"network":"udp"' | \
+    sed -n 's/.*"sourceIP":"\([^"]*\)".*"sourcePort":"\([0-9]*\)".*/\1\t\2/p' > "$D/clashudp.tsv" 2>/dev/null
+fi
+
+# 注意：这一段的输入是 /proc/net/nf_conntrack（空白分隔），不能用 -F'\t'
+awk '
+FILENAME == ARGV[1] { if (NF >= 2) mac[$1] = $2; next }
+FILENAME == ARGV[2] { if (NF >= 2) skip[$1 "|" $2] = 1; next }
+$3 == "udp" {
+  if ($0 !~ /dport=443( |$)/) next
+  n = split($0, h, / src=/)
+  if (n < 3) next
+  split(h[2], a, " ")
+  ip = a[1]
+  if (!(ip in mac)) next
+  sp = ""; dp = ""; b1 = 0
+  for (i = 2; i <= length(a); i++) {
+    if (index(a[i], "sport=") == 1) sp = substr(a[i], 7)
+    else if (index(a[i], "dport=") == 1) dp = substr(a[i], 7)
+    else if (index(a[i], "bytes=") == 1) { b1 = substr(a[i], 7) + 0; break }
+  }
+  if (dp != "443" || sp == "") next
+  k = ip "|" sp
+  if (k in skip) next
+  split(h[3], b, " ")
+  b2 = 0
+  for (i = 2; i <= length(b); i++) if (index(b[i], "bytes=") == 1) { b2 = substr(b[i], 7) + 0; break }
+  v[k] = b1 + b2
+}
+END { for (k in v) print k "\t" v[k] }' "$D/ipmac.tsv" "$D/clashudp.tsv" /proc/net/nf_conntrack > "$D/quic.raw" 2>/dev/null
+
+awk -F'\t' -v now="$now" -v D="$D" '
+BEGIN { OFS = "\t" }
+FILENAME == ARGV[1] { if (NF >= 3) { p[$1] = $2 + 0; t[$1] = $3 + 0 } next }
+{
+  k = $1; cur = $2 + 0
+  # 首次见到的会话只累加它「接下来」的增量：长会话首次快照可能已经几十 MB，
+  # 直接计 cur 会把陈年字节算进本窗口。小会话（<64KB，刚起步）例外，否则短连接会漏。
+  if (k in p) { add = cur - p[k]; if (add < 0) add = 0 }
+  else { add = (cur < 65536) ? cur : 0 }
+  if (add > 0) { ip = k; sub(/\|.*/, "", ip); d[ip] += add }
+  seen[k] = 1
+  print k, cur, now
+}
+END { for (ip in d) print ip, d[ip] }' "$D/quic.tsv" "$D/quic.raw" > "$D/quic.delta" 2>/dev/null
+
+# 拆成「新快照」（键含 |）与「本窗口增量」（键是 IP）两份
+awk -F'\t' -v now="$now" -v D="$D" '
+BEGIN { OFS = "\t" }
+{ if ($1 ~ /\|/) print $1, $2, now > (D "/quic.new"); else print $1, $2, now > (D "/quic.delta2") }
+' "$D/quic.delta" 2>/dev/null
+
+[ -f "$D/quic.new" ] && mv -f "$D/quic.new" "$D/quic.tsv"
+
+if [ -f "$D/quic.delta2" ]; then
+  awk -F'\t' -v now="$now" -v win="$WIN" -v D="$D" '
+  BEGIN { OFS = "\t" }
+  FILENAME == ARGV[1] { if (NF >= 3 && now - $3 <= win) { b[$1] = $2 + 0; t[$1] = $3 + 0 } next }
+  { b[$1] = (($1 in b) ? b[$1] : 0) + ($2 + 0); t[$1] = now }
+  END { for (ip in b) if (b[ip] > 0) print ip, b[ip], t[ip] > (D "/qacc.new") }' \
+    "$D/qacc.tsv" "$D/quic.delta2" 2>/dev/null
+  [ -f "$D/qacc.new" ] && mv -f "$D/qacc.new" "$D/qacc.tsv"
+  rm -f "$D/quic.delta2"
+fi
+
+# 折算成 MAC 并生成 JSON 片段
+awk -F'\t' '
+FILENAME == ARGV[1] { if (NF >= 2) mac[$1] = $2; next }
+{
+  src = ($1 in mac) ? mac[$1] : $1
+  printf "%s[\"%s\",%d,%d]", (n++ ? "," : ""), src, $2, $3
+}' "$D/ipmac.tsv" "$D/qacc.tsv" > "$D/quic.part" 2>/dev/null
+
 if [ "$sz" -lt 20 ]; then
-  printf '{"ok":false,"err":"clash-unavailable","rows":[]}'
+  qp=$(cat "$D/quic.part" 2>/dev/null)
+  printf '{"ok":false,"err":"clash-unavailable","rows":[],"quic":[%s]}' "$qp"
   exit 0
 fi
 
@@ -122,7 +208,7 @@ END {
 LIVE=$(tr -d ' \n' < "$D/live.txt" 2>/dev/null)
 [ -z "$LIVE" ] && LIVE=0
 
-awk -F'\t' -v now="$now" -v win="$WIN" -v live="$LIVE" '
+awk -F'\t' -v now="$now" -v win="$WIN" -v live="$LIVE" -v D="$D" '
 BEGIN { OFS = "" }
 {
   if (NF < 5) next
@@ -142,5 +228,9 @@ END {
     if (i > 1) printf ","
     printf "[\"%s\",\"%s\",%d,%d,%d]", S[i], H[i], B[i], L[i], N[i]
   }
+  printf "],\"quic\":["
+  q = 0
+  while ((getline line < (D "/quic.part")) > 0) { if (q++) printf ","; printf "%s", line }
+  close(D "/quic.part")
   printf "]}\n"
 }' "$D/agg.tsv"

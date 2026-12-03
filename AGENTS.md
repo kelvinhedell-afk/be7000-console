@@ -160,6 +160,7 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 | 备份体积/项数比实际大一倍（`p-monitor 374 项`） | `find -print` 把目录也写进清单，`tar -T` 对每个目录再递归一次，文件被打 2~4 份，`-prune` 也失效 | 清单用 `-o ! -type d -print`；用 `tar -tzf f \| wc -l` 与 `sort -u \| wc -l` 对比自检。见 [docs/BACKUP_RESTORE.md §2.1](docs/BACKUP_RESTORE.md) |
 | 面板「校验时间」比备份晚十几个小时 | 页面挂载即 POST 全量 verify，把 `verify.txt` 的时间刷成打开页面的时刻 | 默认只读 `verify.json`，点「重新核对」才重跑 |
 | 「正在访问」只有两三个应用 / 全是 `ipw.cn` 这类域名 | 错把 AdGuard DNS 日志当访问记录；应用按「首个命中」归属 | 用 `/cgi-bin/visits` 的真实连接 + `apps.js` 的最长后缀。见 [docs/VISITS.md](docs/VISITS.md) |
+| 视频走了却统计不到流量（QUIC） | Clash 只稳定记录 TCP，UDP/443 可能不在 `/connections` 里 | `visits` 内置 conntrack 兜底（读取 `/proc/net/nf_conntrack`，不建规则），并且跳过 Clash 已统计的 UDP 会话，避免重复计数。见 [docs/VISITS.md §7](docs/VISITS.md) |
 
 ---
 
