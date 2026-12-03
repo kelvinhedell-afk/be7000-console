@@ -63,9 +63,13 @@ tar_raw() { tar -tzvf "$1" 2>/dev/null | awk '{s+=$3} END{print s+0}'; }
 build_monitor() {
   cd "$ROOT" || return 1
   # 排除：流量账本 acct/、自检兜底目录、各类 .bak 备份件
+  # 注意：必须加 ! -type d。只列文件（软链保留）——若把目录也写进清单，
+  # tar -T 会对每个目录再递归一次，同深度文件被重复打包 2~4 份，
+  # 且会绕开上面所有 -prune 规则（acct/ 与 *.bak 因此被打了进去）。
   find data/monitor \
     \( -path 'data/monitor/acct' -o -path 'data/monitor/selftest' \
-       -o -name '*.bak*' -o -name '.lock' \) -prune -o -print > "$TMP/list-monitor" 2>/dev/null
+       -o -name '*.bak*' -o -name '.lock' \) -prune \
+    -o ! -type d -print > "$TMP/list-monitor" 2>/dev/null
   tar -czf "$SET/payload/p-monitor.tar.gz" -T "$TMP/list-monitor" 2>>"$LOG"
   cd / || return 1
   add_group p-monitor "$SET/payload/p-monitor.tar.gz" "面板站点+CGI+监控脚本"
@@ -87,7 +91,8 @@ build_etcext() {
 build_shellcrash() {
   [ -d "$DATA/ShellCrash" ] || return 0
   cd "$ROOT" || return 1
-  find data/ShellCrash \( -path 'data/ShellCrash/temp' -o -name '*.log' \) -prune -o -print > "$TMP/list-sc" 2>/dev/null
+  find data/ShellCrash \( -path 'data/ShellCrash/temp' -o -name '*.log' \) -prune \
+    -o ! -type d -print > "$TMP/list-sc" 2>/dev/null
   tar -czf "$SET/payload/p-shellcrash.tar.gz" -T "$TMP/list-sc" 2>>"$LOG"
   cd / || return 1
   add_group p-shellcrash "$SET/payload/p-shellcrash.tar.gz" "ShellCrash 全量"
@@ -265,7 +270,7 @@ BE7000 Console 备份包 · $NAME
   payload/            各组数据（tar.gz）
   manifest.txt        每组字节数 / md5 / 成员数
   meta.json           源机指纹（USB 挂载点、docker 路径、保留策略）
-  verify.txt          生成时做的 12 项完整性核对结果
+  verify.txt          生成时做的完整性核对结果（逐组 + 结构 + 解包 + 语法）
   restore/restore.sh  ★ 恢复脚本（唯一入口，四种场景都用它）
   restore/README.txt  更细的字段说明
 
@@ -352,27 +357,33 @@ verify_set() { # $1=备份集目录 $2=full|fast
     nc=$((nc + 1))
     grep -qx "$p" "$all" 2>/dev/null || grep -q "^$p/" "$all" 2>/dev/null || miss="$miss $p"
   done
-  [ -z "$miss" ] && additem structure true "$nc 项齐备" || { additem structure false "缺少:$miss"; ok=0; }
+  [ -z "$miss" ] && additem structure true "$nc/$nc 项齐备" || { additem structure false "缺少:$miss"; ok=0; }
 
-  # 2.5 周备：Docker 引擎必须在包里（换新 U 盘/重装 Docker 时全靠它）
+  # 2.5 Docker 引擎：换新 U 盘/重装 Docker 时全靠它，日备也必须有兜底副本
   if grep -q '^p-docker-engine|' "$man" 2>/dev/null; then
-    if grep -qx 'mi_docker/docker-binaries/docker' "$all" 2>/dev/null \
-       || grep -q '^mi_docker/docker-binaries/docker$' "$all" 2>/dev/null; then
-      additem engine true "Docker 引擎已打包"
+    if grep -qx 'mi_docker/docker-binaries/docker' "$all" 2>/dev/null; then
+      additem engine true "引擎已在本套备份内"
     else
       additem engine false "引擎组里没有 docker 二进制"; ok=0
     fi
+  else
+    # 日备不含引擎组：检查 /backups/engine 共享副本（周备生成）
+    if [ -s "$BK/engine/p-docker-engine.tar.gz" ]; then
+      additem engine true "日备：借共享副本 $(bytes_of "$BK/engine/p-docker-engine.tar.gz")B"
+    else
+      additem engine true "日备：共享副本未生成（等下一次周备）"
+    fi
   fi
 
-  # 3. 恢复演练：解包到临时目录，校验脚本语法与容器定义
+  # 3. 恢复演练：解包全部 payload（不只是 3 组），校验脚本语法与容器定义
   if [ "$mode" = "full" ]; then
     ex="$work/root"; mkdir -p "$ex"
-    xbad=""
-    for f in "$set"/payload/p-monitor.tar.gz "$set"/payload/p-etcext.tar.gz "$set"/payload/p-docker-meta.tar.gz; do
+    xbad=""; xn=0
+    for f in "$set"/payload/*.tar.gz; do
       [ -f "$f" ] || continue
-      tar -xzf "$f" -C "$ex" 2>/dev/null || xbad="$xbad $(basename "$f")"
+      if tar -xzf "$f" -C "$ex" 2>/dev/null; then xn=$((xn + 1)); else xbad="$xbad $(basename "$f")"; fi
     done
-    [ -z "$xbad" ] && additem extract true "解包成功" || { additem extract false "解包失败:$xbad"; ok=0; }
+    [ -z "$xbad" ] && additem extract true "$xn 组全部解开" || { additem extract false "解包失败:$xbad"; ok=0; }
     syn=""
     for s in $(find "$ex/data/monitor" -maxdepth 2 -name '*.sh' -type f 2>/dev/null); do
       sh -n "$s" 2>/dev/null || syn="$syn $(basename "$s")"
@@ -381,7 +392,12 @@ verify_set() { # $1=备份集目录 $2=full|fast
       head -c 16 "$s" 2>/dev/null | grep -q '^#!/bin/sh' || continue
       sh -n "$s" 2>/dev/null || syn="$syn $(basename "$s")"
     done
-    [ -z "$syn" ] && additem syntax true "脚本全部可解析" || { additem syntax false "语法错误:$syn"; ok=0; }
+    # ShellCrash 的启停脚本也扫一遍（原来漏了，100+ 个 .sh 没查）
+    for s in $(find "$ex/data/ShellCrash" -maxdepth 1 -name '*.sh' -type f 2>/dev/null); do
+      sh -n "$s" 2>/dev/null || syn="$syn $(basename "$s")"
+    done
+    [ -z "$syn" ] && additem syntax true "monitor+cgi+ShellCrash 脚本可解析" || { additem syntax false "语法错误:$syn"; ok=0; }
+    # 容器定义：无 lua 也要出一行，避免核对项数在 10/11 之间抖动
     if command -v lua >/dev/null 2>&1; then
       jbad=""
       for j in "$ex"/docker/containers/*.json; do
@@ -389,6 +405,8 @@ verify_set() { # $1=备份集目录 $2=full|fast
         lua -e "local f=io.open('$j'); if not f then os.exit(1) end; local s=f:read('*a'); f:close(); local c=s:sub(1,1); if #s<100 or (c~='{' and c~='[') then os.exit(1) end" 2>/dev/null || jbad="$jbad $(basename "$j")"
       done
       [ -z "$jbad" ] && additem json true "容器定义可读" || { additem json false "损坏:$jbad"; ok=0; }
+    else
+      additem json true "跳过：本机无 lua"
     fi
   fi
   rm -rf "$work"

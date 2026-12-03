@@ -30,7 +30,9 @@ set-20261203-0345/
     └─ cron.lines
 ```
 
-日备约 7.3 MB（不含 panel/images/engine），周备约 170 MB。
+日备约 4.1 MB（不含 panel/images/engine），周备约 170 MB。
+
+> 2026-12-04 之前的日备是 7.3 MB：打包清单里混进了目录项，`tar -T` 会对每个目录再递归一次，同一个文件被打成 2~4 份，`acct/` 与 `*.bak` 也绕过了排除规则。修法见 [§2.1](#21-一个把体积抬高一倍的坑)。
 
 另外 `$USB/backups/` 下还有：
 
@@ -41,21 +43,44 @@ set-20261203-0345/
 
 ## 2 校验（verify）
 
-每次备份完成后跑 `backup.sh verify <set>`，检查 15 项：
+每次备份完成后跑 `backup.sh verify <set>`。**项数固定**：日备 12 项（7 组 + 5 类检查），周备 15 项（10 组 + 5 类）。
 
 | # | 检查 | 失败含义 |
 | --- | --- | --- |
-| 1-9 | 每组 tar 的 md5 与成员数 | 包损坏或被截断 |
-| 10 | 结构清单（20 个关键文件） | 漏打包，恢复会缺东西 |
-| 11 | 可解包（解到 /tmp 试解） | 压缩包本身坏 |
-| 12 | 恢复器语法（`sh -n`） | 恢复器坏了，等于没有恢复能力 |
-| 13 | cron.lines 非空 | 恢复后定时任务全丢 |
-| 14 | meta.json 合法 | 恢复器读不到参数 |
-| 15 | 引擎包在工作副本里 | 周备漏了 p-docker-engine |
+| 1-N | 每组 tar 的 md5 / gzip 完整性 / 成员数 | 包损坏、被截断，或与 manifest 不一致 |
+| N+1 | `structure`（20 个关键文件，显示 `20/20`） | 漏打包，恢复会缺东西 |
+| N+2 | `engine` | 周备：包里没有 `mi_docker/docker-binaries/docker`（换盘后起不来）；日备：`/backups/engine/` 共享副本是否就位 |
+| N+3 | `extract` | **全部** payload 解包失败 |
+| N+4 | `syntax` | `monitor` / `cgi-bin` / ShellCrash 的脚本过不了 `sh -n` |
+| N+5 | `json` | 容器定义 JSON 读不出来（无 `lua` 时该行仍出现，标「跳过」） |
 
-结果写 `verify.json` / `verify.txt`。**校验失败会发微信**（若配了通知）。
+结果写 `verify.json`（机器读，`checks[]`）与 `verify.txt`（人读，每行「组名 通过 细节」）。**校验失败会发微信**（若配了通知）。
+
+面板上「最近一次完整性核对」默认只读 `verify.json` 里已有的结果——**核对时间就是备份生成时间**；只有点「重新核对」才会重跑全量校验。
 
 `ensure.sh` 每 10 分钟会检查最新一套：超过 26 小时没备份、或 verify 失败 → 自动补跑（每小时最多一次）。
+
+### 2.1 一个把体积抬高一倍的坑
+
+```sh
+# ✗ 错误：find -print 把目录也写进清单，tar -T 对每个目录再递归一次
+find data/monitor \( ...排除... \) -prune -o -print > list
+tar -czf p-monitor.tar.gz -T list
+
+# ✓ 正确：只列非目录（软链保留）
+find data/monitor \( ...排除... \) -prune -o ! -type d -print > list
+```
+
+症状：`p-monitor` 显示 `1304619B/374项`、`p-shellcrash` 显示 `4565614B/572项`（真实应为 `321049B/113项`、`2023747B/165项`），整包 7.62 MB → 4.09 MB。
+
+为什么 `verify` 没报错：manifest 与 tar 是同一次写入算出来的（自证式校验），只能证明「包与清单一致」，不能证明「包内容对」。用第三方口径复核：
+
+```sh
+for f in /mnt/usb-*/backups/latest/payload/*.tar.gz; do
+  t=$(tar -tzf "$f" | wc -l); u=$(tar -tzf "$f" | sort -u | wc -l)
+  printf '%-22s %s/%s %s\n' "$(basename "$f")" "$t" "$u" "$([ "$t" = "$u" ] && echo ok || echo DUP)"
+done
+```
 
 ## 3 三条恢复通道
 

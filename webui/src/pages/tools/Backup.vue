@@ -22,6 +22,8 @@ const running = computed(() => !!status.value.running)
 const verifying = ref('')
 const checks = ref([])
 const checkState = ref('')
+const checkAt = ref('')
+const checkCount = ref(0)
 
 const rehearseBusy = ref(false)
 const rehearseState = ref('')
@@ -70,7 +72,7 @@ async function loadAll() {
     if (d && d.ok) status.value = d
     if (e && e.ok) nas.value = e
     if (f && f.ok) notifyCfg.value = f
-    if (latest.value && latest.value.set) loadChecks(latest.value.set)
+    if (latest.value && latest.value.set) applyDetail(latest.value.verifyDetail, latest.value.verify)
   } catch (e) {
     error.value = '读取备份状态失败：' + e.message
   } finally {
@@ -78,14 +80,18 @@ async function loadAll() {
   }
 }
 
-async function loadChecks(set) {
-  checks.value = []
-  checkState.value = ''
-  try {
-    const d = await call('/backup?action=verify&set=' + encodeURIComponent(set), { method: 'POST' })
-    checkState.value = (d && d.result) || 'fail'
-    checks.value = (d && d.lines) || []
-  } catch (e) { /* 校验明细拿不到不影响主界面 */ }
+// 明细优先来自 latest.verifyDetail（备份生成时写下的结果），不再每次进页面重跑全量校验：
+// 重跑会把 verify.txt 的「校验时间」刷成当前时间，让人误以为备份刚验过。
+function checksFromDetail(d) {
+  if (!d || !Array.isArray(d.checks)) return []
+  return d.checks.map(c => (c.name + '  ' + (c.ok ? '通过' : '失败') + '  ' + (c.detail || '')).replace(/\s+$/, ''))
+}
+
+function applyDetail(detail, state) {
+  checks.value = checksFromDetail(detail)
+  checkCount.value = (detail && Array.isArray(detail.checks)) ? detail.checks.length : 0
+  checkAt.value = (detail && detail.at) || ''
+  checkState.value = state === 'ok' ? 'ok' : (state ? 'fail' : '')
 }
 
 let pollTimer = null
@@ -123,7 +129,6 @@ async function verify(set) {
     const d = await call('/backup?action=verify&set=' + encodeURIComponent(set), { method: 'POST' })
     if (!d || d.ok === false) { error.value = (d && d.msg) || '校验失败'; return }
     checkState.value = d.result || 'fail'
-    checks.value = d.lines || []
     busy.value = ''
     await loadAll()
   } catch (e) {
@@ -427,7 +432,7 @@ onActivated(loadAll)
         <div class="small-box-value" :class="verifyClass(latest && latest.verify)">
           {{ latest ? verifyText(latest.verify) : '—' }}
         </div>
-        <div class="text-[11px] text-faint mt-1">12 项自动核对</div>
+        <div class="text-[11px] text-faint mt-1">{{ checkCount ? checkCount + ' 项自动核对' : '生成时自动核对' }}</div>
       </div>
       <div class="small-box">
         <div class="small-box-label">自动计划</div>
@@ -485,9 +490,12 @@ onActivated(loadAll)
         </div>
       </div>
       <div class="card-body">
+        <div v-if="checkAt" class="text-[11px] text-faint mb-2">
+          核对时间 {{ checkAt }}（备份生成时写入；点「重新核对」才会重跑全量校验）
+        </div>
         <div v-if="checks.length" class="font-mono text-[11px] leading-5 overflow-x-auto">
           <div v-for="(l, i) in checks" :key="i" class="whitespace-pre"
-               :class="l.indexOf('FAIL') >= 0 ? 'text-danger' : 'text-muted'">{{ l }}</div>
+               :class="l.indexOf('失败') >= 0 ? 'text-danger' : 'text-muted'">{{ l }}</div>
         </div>
         <div v-else class="text-[12px] text-faint">暂无明细（点右上「重新核对」跑一次）</div>
       </div>
@@ -713,7 +721,7 @@ onActivated(loadAll)
         <div class="text-[11px] text-faint">或者让路由器自己去下载（包已在 NAS / 电脑共享 / 手机上，能 HTTP 访问时用）：</div>
         <div class="flex flex-wrap items-center gap-2">
           <input v-model="impUrl" class="input h-8 flex-1 min-w-[260px] font-mono text-[11px]"
-                 placeholder="http://192.168.31.50:8129/be7000-latest.tar.gz  或  /mnt/usb-XXXX/xxx.tar.gz" />
+                 placeholder="http://192.168.31.50:8129/be7000-latest.tar.gz  或  /mnt/usb-179149d7/xxx.tar.gz" />
           <button class="btn h-8 px-3 text-[12px]" :disabled="upBusy" @click="importPack">
             {{ upBusy ? '拉取并校验中…' : '从地址导入' }}
           </button>
