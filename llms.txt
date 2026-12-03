@@ -1,0 +1,37 @@
+# BE7000 Console
+
+> 一台小米路由器上的网页控制台：容器管理、网络行为看板、54 项每日自检、全模块备份与灾难恢复。由一个 AI 智能体在真机上写完并验证。
+
+这个仓库的目标很具体：**让另一台小米路由器（BE7000 / BE6500 Pro 等带 Docker 的型号）也能复刻出同样的面板**。它按顺序解决三件事——先进 shell、再装面板、最后验证。
+
+如果你是一个 AI 编程智能体，用户把仓库链接丢给你并说「帮我在我的路由器上跑起来」，请直接读 AGENTS.md，按里面的五个阶段执行；不要从 README 的架构章节读起。
+
+## 执行入口
+
+- [AGENTS.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/AGENTS.md): 给 AI 智能体的执行说明书——探测设备、判断 SSH、部署、验收、交付，含红线清单与 7 个已知坑
+- [docs/SSH.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/docs/SSH.md): 第 0 步。小米原厂固件开 SSH 的两条路径（官方开关 / cgroup v1 容器逃逸），含持久化、8 项验收与回滚
+- [install.sh](https://github.com/kelvinhedell-afk/be7000-console/blob/main/install.sh): 一键安装，7 步，支持 --dry-run 与 --with-ssh-persist
+- [uninstall.sh](https://github.com/kelvinhedell-afk/be7000-console/blob/main/uninstall.sh): 卸载
+
+## 文档
+
+- [docs/DEPLOY.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/docs/DEPLOY.md): 安装细节、手动部署、占位符机制
+- [docs/ARCHITECTURE.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/docs/ARCHITECTURE.md): 架构与设计决策
+- [docs/BACKUP_RESTORE.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/docs/BACKUP_RESTORE.md): 备份与恢复的 5 种入口
+- [docs/SELFTEST.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/docs/SELFTEST.md): 54 项自检都查什么
+- [docs/TROUBLESHOOTING.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/docs/TROUBLESHOOTING.md): 排障与已知坑
+- [docs/REFERENCES.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/docs/REFERENCES.md): 每个做法的出处与引用原文
+
+## 关键技术事实（读文档前先知道这些）
+
+- 设备侧是 POSIX sh + BusyBox 1.25.1：没有 bash、jq、python、sha256sum；有 md5sum、lua 5.1、curl、flock。
+- `/etc` 是 ramfs，重启即失；补丁必须靠 `/data` + UCI firewall include + cron 在每次开机重打。
+- `/data` 只有 21 MB（ubifs），大文件一律放 U 盘并软链。
+- 面板三件套：:9001 SimpleDocker（容器）、:9002 uhttpd + 单文件 CGI、:9003 ttyd。
+- 本机 SSH 会在 KEX 阶段卡死，因此所有自动化都走 HTTP；部署不依赖 SSH。
+
+## 可选
+
+- [README.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/README.md): 完整项目说明、13 张真机截图、10 个自研模块的来龙去脉
+- [webui/](https://github.com/kelvinhedell-afk/be7000-console/tree/main/webui): 前端源码（Vue3 + Vite）
+- [device/](https://github.com/kelvinhedell-afk/be7000-console/tree/main/device): 要部署到路由器的全部脚本与 CGI
