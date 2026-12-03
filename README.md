@@ -10,6 +10,11 @@
 零 Python · 零 Node(设备侧) · 单文件 CGI · 只依赖 BusyBox sh + lua + curl
 ```
 
+> **⚠️ 第 0 步：先开 SSH。** 没有 shell 就装不了任何东西。小米原厂固件默认关着 22 端口，1.1.38 之后连「一键开 SSH」的接口也被封了——本仓库提供了**两条实测走通的路径**（官方开关 / 容器逃逸），含持久化、验收、回滚：
+> **[→ docs/SSH.md 开 SSH 完整教程](docs/SSH.md)**（含小白向截图级步骤，10 分钟）
+>
+> **🤖 把链接丢给 AI 智能体？** 仓库根目录有 **[AGENTS.md](AGENTS.md)**：AI 读到它就会按「探测 → 开 SSH → 部署 → 验收」五阶段自己跑，不用你再解释。人类只需要提供两样东西：路由器后台能登录、自己电脑上的一把 SSH 公钥。
+
 ![概览](docs/screenshots/01-overview.png)
 
 ---
@@ -433,6 +438,19 @@ SimpleDocker 原界面是 Vue2 + Ant Design，中文缺、体积大、没有任�
 
 ## 快速开始
 
+### 第 0 步：开 SSH（绕不过去）
+
+原厂固件默认关闭 22 端口。**先按 [docs/SSH.md](docs/SSH.md) 把 shell 拿到**，再回来做下面三步。
+
+两条路，按顺序试：
+
+| 路径 | 适用 | 耗时 | 做法 |
+| --- | --- | --- | --- |
+| **A 官方开关** | 1.0.x 与部分 1.1.x | 1 分钟 | `nvram set ssh_en=1` + 把 dropbear 的 `channel` 改成 `debug` |
+| **B 容器逃逸** | **1.1.38 及之后实测可用** | 10 分钟 | 借原厂 Docker 容器内 root，通过 cgroup v1 `release_agent` 以宿主 root 执行脚本 |
+
+两条路都附带**持久化**（重启自动重开）、**8 项验收清单**、**一键回滚**，见 [docs/SSH.md](docs/SSH.md)。
+
 ### 方式一：一键安装（推荐）
 
 ```sh
@@ -544,6 +562,9 @@ sh tools/build.sh                            # 同步到 device/v2 并给出部�
 
 ```
 be7000-console/
+├── README.md                 # 本文件
+├── AGENTS.md                 # 给 AI 智能体的执行说明书（把它丢给 AI，自己跑起来）
+├── llms.txt                  # 给 LLM 的极简索引
 ├── install.sh                # 一键安装（7 步，支持 --dry-run）
 ├── uninstall.sh              # 卸载（保留 /data 里的用户数据）
 ├── VERSION
@@ -552,16 +573,18 @@ be7000-console/
 │   ├── www/                  #   → /data/monitor/www/
 │   │   └── cgi-bin/          #       27 个单文件 CGI
 │   ├── v2/                   #   → /data/monitor/v2/  前端构建产物（塞进容器）
-│   └── extra/                #   → /data/ssh_persist/  SSH 持久化初始化
+│   └── extra/                #   ssh_persist_init.sh（SSH 持久化）+ ssh-escape.sh（开 SSH 用）
 ├── webui/                    # 前端源码（Vue3 + Tailwind + Vite）
 │   └── src/pages/tools/      #   自检页 / 备份页
 ├── config/                   # 配置模板（*.example，不含真实凭据）
 ├── docs/
-│   ├── ARCHITECTURE.md       # 架构与设计决策
+│   ├── SSH.md                # 【第 0 步】开 SSH 两条路径 + 持久化 + 回滚
 │   ├── DEPLOY.md             # 安装与升级
+│   ├── ARCHITECTURE.md       # 架构与设计决策
 │   ├── BACKUP_RESTORE.md     # 备份与恢复手册
 │   ├── SELFTEST.md           # 自检系统设计
 │   ├── TROUBLESHOOTING.md    # 排障
+│   ├── REFERENCES.md         # 参考来源与引用文案（每个做法的出处）
 │   └── screenshots/          # 真机截图
 └── tools/build.sh            # 前端构建 + 同步到 device/v2
 ```
@@ -591,7 +614,11 @@ MIT，见 [LICENSE](LICENSE)。
 - [SimpleDocker](https://github.com/onlyLTY/dockerCopilot) 提供容器管理的基础镜像；
 - [ShellCrash](https://github.com/juewuy/ShellCrash) 提供代理能力；
 - [AdGuard Home](https://github.com/AdguardTeam/AdGuardHome) 提供 DNS 与拦截；
+- [Trail of Bits](https://blog.trailofbits.com/2019/07/19/understanding-docker-container-escapes/) 把 cgroup v1 `release_agent` 逃逸讲清楚了 —— 开 SSH 的路径 B 基于这个原理；
+- [xmir-patcher](https://github.com/openwrt-xiaomi/xmir-patcher) 与 [恩山无线论坛](https://www.right.com.cn/forum/) 的实测帖，是「哪条路走得通、哪条已经被封」的判断依据；
 - 小米 BE7000 的 Docker 支持是官方给的，本项目只是把它用满。
+
+每个做法具体引用了哪一句、用在哪，见 **[docs/REFERENCES.md](docs/REFERENCES.md)**。
 
 ---
 
