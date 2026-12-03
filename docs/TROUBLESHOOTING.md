@@ -300,3 +300,45 @@ token 抄错，或复制时带了空格。`notify.conf` 里 `TOKEN=` 后面直�
 旧版 `notify.sh` 只要 curl 成功就报成功，忽略了服务商返回的错误码。现在按各家成功码判定：pushplus `"code":200`、serverchan `"code":0`、wxpusher `"code":1000`、wecom `"errcode":0`。
 
 排查：`sh /data/monitor/notify.sh --test`，看 `notify.log` 里的 `resp=`。
+
+---
+
+## 概览 / 行为管理显示不对
+
+> 完整复盘（五条根因 + A/B 实验 + 数据流）见 [VISITS.md](VISITS.md)。
+
+### 「正在访问」永远只有 GitHub、Telegram 两三个
+
+三个可能，按概率排：
+
+1. **应用库没加载到** → 页面退化成显示裸域名，图标也缺。DevTools Network 里看 `/apps` 是不是 6–12 秒才超时；如果是，见下一节「首屏卡 6–12 秒」。
+2. **数据源仍是 DNS 日志** → 榜单被 `6.ipw.cn` 这类探测域名刷满，真实访问挤不进前 200 条。确认 `curl 'http://IP:9002/cgi-bin/visits?k=<token>'` 返回 `{"ok":true,…}`。
+3. **应用识别用了「首个命中」而不是最长后缀** → 共用域名（`qq.com`、`google.com`、`gtimg.cn`）归错。检查是否已改用 `webui/src/apps.js` 的 `appOfHost`。
+
+### 首屏卡 6–12 秒、图标时有时无、数据是旧的
+
+**根因**：跨源 + `Authorization` 头 → 触发 CORS 预检 OPTIONS → uhttpd 的 CGI 模式在 OPTIONS 后保留 keep-alive 连接却不再响应 → Chrome 把毒化连接留在池里继续派发 → 整个 origin 卡死。
+
+**自查**：DevTools Network 筛 `OPTIONS`。有就是它。
+
+**修法**（两处都要）：
+
+- 前端：令牌走 `?k=<token>`，不带任何非安全列表头，不用 `cache:'no-store'`（见 `webui/src/cgi.js`）。
+- 服务端：uhttpd 加 `-n 16 -N 256 -k 1`（见 `device/root/start.sh`）。
+
+### 「活跃域名」里全是 ipw.cn / icanhazip / api.miwifi.com
+
+家里有设备在跑 IPv6 DDNS 探测或联网检测，几百次心跳把真实访问挤掉了。现在这些域名被 `isBackground()` 识别并折叠成一行「另有后台流量 x MB（已隐藏）」。如果还有新的噪声域名，往 `webui/src/apps.js` 的 `isBackground` 里加一条。
+
+### 状态条永远停在「数据加载中…」
+
+`nowTick` 每 1 秒采样，`lastOk` 在请求返回后才写，`nowTick` 常比 `lastOk` 早几百毫秒 → 秒差算成负数。修法：负值一律钳到 0，见 `webui/src/pages/Overview.vue` 的 `staleSec`。
+
+### 看板圆环显示「x 次访问」而不是流量
+
+看板没请求过 `/visits`，`visitRows` 为空就走了 DNS 回退。确认 `loadVisitsRows()` 在看板里被调用，且模板按 `appTraffic.bytes` 切换单位与标签。
+
+### 视频流量不计入「正在访问」
+
+Clash 只代理 TCP，UDP / QUIC 不走它。部分 YouTube / 抖音走 QUIC，所以字节数偏低——这是数据源限制，不是 bug。
+
