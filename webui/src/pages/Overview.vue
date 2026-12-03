@@ -1,17 +1,19 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { enqueue } from '../queue'
+import { buildAppIndex, appOfHost, isBackground, etld, fmtBytes, loadAppCache, saveAppCache } from '../apps'
+import { cgiJson } from '../cgi'
 
 const HOST = location.hostname
-const CGI = 'http://' + HOST + ':9002/cgi-bin/'
 const ICON = 'http://' + HOST + ':9002/icons/'
-const token = () => localStorage.getItem('sd_token') || ''
 
 const sys = ref(null)
 const metrics = ref(null)
 const clients = ref([])
-const apps = ref([])
+const apps = ref(loadAppCache())
 const rows = ref([])
+const visits = ref(null)
+const visitsOk = ref(true)
 const samples = ref([])
 const lastOk = ref(0)
 const nowTick = ref(Date.now())
@@ -27,6 +29,7 @@ let metricsTimer = null
 let extraTimer = null
 let watchdogTimer = null
 let wanTimer = null
+let visitsTimer = null
 
 async function cgi(path, ms) {
   const limit = ms || 12000
@@ -36,8 +39,7 @@ async function cgi(path, ms) {
     hardTimer = setTimeout(() => { try { ctl.abort() } catch (e) { } reject(new Error('timeout')) }, limit)
   })
   try {
-    const req = fetch(CGI + path, { headers: { Authorization: token() }, cache: 'no-store', signal: ctl.signal })
-      .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json() })
+    const req = cgiJson(path, { signal: ctl.signal })
     return await Promise.race([req, hard])
   } finally { clearTimeout(hardTimer) }
 }
@@ -50,9 +52,9 @@ function qcg(path, ms, method) {
 
 // 时间戳锁：超过 15 秒视为失效，避免请求挂死后永远不再轮询
 const LOCK_TTL = 15000
-function begin(k) {
+function begin(k, ttl) {
   const t = inflight[k]
-  if (t && Date.now() - t < LOCK_TTL) return false
+  if (t && Date.now() - t < (ttl || LOCK_TTL)) return false
   inflight[k] = Date.now()
   return true
 }
@@ -103,12 +105,33 @@ async function loadExtras() {
   try {
     try { const d = await qcg('clients?action=clients', 8000); if (Array.isArray(d)) clients.value = d } catch (e) { }
     try { const d = await qcg('conn', 5000); if (d) conn.value = d } catch (e) { }
-    if (!apps.value.length) { try { const d = await qcg('apps', 8000); if (Array.isArray(d) && d.length) apps.value = d } catch (e) { } }
+    if (!apps.value.length) await ensureApps()
     if (!inflight.act || Date.now() - inflight.act > 60000) {
       inflight.act = Date.now()
       try { const d = await qcg('activity?limit=200', 10000); if (d && d.data) rows.value = d.data } catch (e) { }
     }
   } finally { end('extras') }
+}
+
+// 应用库：首屏被队列挤掉时重试，成功后写本地缓存供下次秒开
+let appTries = 0
+async function ensureApps() {
+  try {
+    const d = await qcg('apps', 12000)
+    if (Array.isArray(d) && d.length) { apps.value = d; saveAppCache(d) }
+  } catch (e) {
+    if (appTries++ < 4) setTimeout(() => { if (!apps.value.length) ensureApps() }, 2500)
+  }
+}
+
+// 实时连接（Clash /connections 累计）：真实字节 + 真实 SNI，替代 DNS 查询日志
+async function loadVisits() {
+  if (!begin('visits', 4000)) return
+  try {
+    const d = await qcg('visits', 6000)
+    if (d && d.ok) { visits.value = d; visitsOk.value = true }
+    else { visitsOk.value = false }
+  } catch (e) { visitsOk.value = false } finally { end('visits') }
 }
 
 async function tick() {
@@ -213,32 +236,97 @@ const memChart = computed(() => {
   return arr.map((v, i) => (pad + (W - pad * 2) * (i / (arr.length - 1))).toFixed(1) + ',' + (H - pad - ((v - mn) / span) * (H - pad * 2)).toFixed(1)).join(' ')
 })
 
-function appOf(name) {
-  for (const a of apps.value) {
-    for (const d of (a.domains || [])) {
-      if (name === d || name.endsWith('.' + d)) return a
-    }
-  }
-  return null
+const appIndex = computed(() => buildAppIndex(apps.value))
+const byMac = computed(() => {
+  const m = {}
+  for (const c of clients.value) if (c.mac) m[String(c.mac).toUpperCase()] = c
+  return m
+})
+const byIp = computed(() => {
+  const m = {}
+  for (const c of clients.value) if (c.ip) m[c.ip] = c
+  return m
+})
+function srcName(src) {
+  const k = String(src || '').toUpperCase()
+  const c = byMac.value[k] || byIp.value[src]
+  return c ? devName(c) : k
 }
-const visiting = computed(() => {
+
+// 正在访问：按应用聚合真实字节（近 10 分钟窗口）
+const visitAgg = computed(() => {
+  const empty = { apps: [], list: [], hosts: [], bgBytes: 0, total: 0, has: false }
+  const d = visits.value
+  if (!d || !d.ok || !Array.isArray(d.rows) || !d.rows.length) return empty
+  const agg = new Map()
+  const hosts = new Map()
+  let bg = 0
+  let total = 0
+  for (const r of d.rows) {
+    const src = r[0]
+    const host = r[1]
+    const bytes = Number(r[2]) || 0
+    const ts = Number(r[3]) || 0
+    if (!host || !bytes) continue
+    total += bytes
+    if (isBackground(host)) { bg += bytes; continue }
+    const a = appOfHost(appIndex.value, host)
+    const key = a ? 'a:' + a.id : 'd:' + etld(host)
+    let e = agg.get(key)
+    if (!e) {
+      e = { key, app: a, name: a ? a.name : etld(host), cat: a ? (a.cat || '其他') : '其他', icon: !!a, bytes: 0, devs: {}, hosts: {}, last: 0 }
+      agg.set(key, e)
+    }
+    e.bytes += bytes
+    e.devs[src] = (e.devs[src] || 0) + bytes
+    e.hosts[host] = (e.hosts[host] || 0) + bytes
+    if (ts > e.last) e.last = ts
+
+    let h = hosts.get(host)
+    if (!h) { h = { name: host, app: a, bytes: 0, devs: {}, last: 0 }; hosts.set(host, h) }
+    h.bytes += bytes
+    h.devs[src] = (h.devs[src] || 0) + bytes
+    if (ts > h.last) h.last = ts
+  }
+  const list = Array.from(agg.values()).sort((a, b) => b.bytes - a.bytes).map(e => ({
+    ...e,
+    devList: Object.keys(e.devs).map(srcName),
+    devCount: Object.keys(e.devs).length,
+  }))
+  const hostList = Array.from(hosts.values()).sort((a, b) => b.bytes - a.bytes).map(h => ({
+    ...h,
+    devList: Object.keys(h.devs).map(srcName),
+  }))
+  return { apps: list.filter(e => e.app).slice(0, 12), list: list.slice(0, 12), hosts: hostList.slice(0, 8), bgBytes: bg, total, has: list.length > 0 }
+})
+
+// 回退：Clash 不可用时仍用 DNS 日志（8 亿旧逻辑，仅保底）
+const dnsVisiting = computed(() => {
   const hit = {}
   for (const e of rows.value) {
     const n = e.question && e.question.name
-    if (!n) continue
-    const a = appOf(n)
+    if (!n || isBackground(n)) continue
+    const a = appOfHost(appIndex.value, n)
     if (a) hit[a.id] = (hit[a.id] || 0) + 1
   }
-  return Object.keys(hit).map(id => apps.value.find(a => a.id === id)).filter(Boolean)
+  return Object.keys(hit).map(id => appIndex.value.apps.find(a => a.id === id)).filter(Boolean)
     .sort((a, b) => hit[b.id] - hit[a.id]).slice(0, 10)
+    .map(a => ({ ...a, key: 'a:' + a.id, icon: true, bytes: 0, devList: [], devCount: 0 }))
 })
-const urls = computed(() => {
+const dnsUrls = computed(() => {
   const m = {}
   for (const e of rows.value) {
     const n = e.question && e.question.name
-    if (n) m[n] = (m[n] || 0) + 1
+    if (n && !isBackground(n)) m[n] = (m[n] || 0) + 1
   }
-  return Object.keys(m).sort((a, b) => m[b] - m[a]).slice(0, 6).map(k => ({ name: k, n: m[k] }))
+  return Object.keys(m).sort((a, b) => m[b] - m[a]).slice(0, 8).map(k => ({ name: k, n: m[k], bytes: 0, app: appOfHost(appIndex.value, k), devList: [] }))
+})
+const usingVisits = computed(() => visitAgg.value.has)
+const visiting = computed(() => usingVisits.value ? (visitAgg.value.list || []) : dnsVisiting.value)
+const urls = computed(() => usingVisits.value ? visitAgg.value.hosts : dnsUrls.value)
+const visitNote = computed(() => {
+  if (usingVisits.value) return '近 10 分钟 · ' + fmtBytes(visitAgg.value.total)
+  return 'DNS 记录（实时连接不可用）'
 })
 const topDevices = computed(() => clients.value.slice().sort((a, b) => (b.today_up + b.today_down) - (a.today_up + a.today_down)).slice(0, 8))
 const topRate = computed(() => clients.value.slice().sort((a, b) => (b.rate_up + b.rate_down) - (a.rate_up + a.rate_down)).slice(0, 8))
@@ -273,23 +361,30 @@ function watchdog() {
 function onVisible() {
   if (document.visibilityState !== 'visible') return
   resetLocks()
-  loadSys(); loadExtras(); tick(); loadWan(); loadDevNames(); loadRemarks()
+  loadSys(); loadExtras(); tick(); loadWan(); loadDevNames(); loadRemarks(); loadVisits()
 }
 
-const staleSec = computed(() => lastOk.value ? Math.floor((nowTick.value - lastOk.value) / 1000) : -1)
+// nowTick 每 1s 采样一次，而 lastOk 在请求返回后写入，因此 nowTick 常比 lastOk 小几百毫秒；
+// 直接相减会得到 -1，误显示「数据加载中…」。负值一律钳到 0（= 刚刚更新）。
+const staleSec = computed(() => {
+  if (!lastOk.value) return -1
+  return Math.max(0, Math.floor((nowTick.value - lastOk.value) / 1000))
+})
 
 function startTimers() {
   stopTimers()
   detectPhone()
   loadSys(); loadExtras(); tick(); loadWan(); loadDevNames(); loadRemarks()
+  loadVisits()
   metricsTimer = setInterval(tick, 1000)
   extraTimer = setInterval(() => { loadExtras(); loadSys() }, 10000)
+  visitsTimer = setInterval(loadVisits, 5000)
   wanTimer = setInterval(loadWan, 30000)
   watchdogTimer = setInterval(watchdog, 1000)
 }
 
 function stopTimers() {
-  clearInterval(metricsTimer); clearInterval(extraTimer); clearInterval(watchdogTimer); clearInterval(wanTimer)
+  clearInterval(metricsTimer); clearInterval(extraTimer); clearInterval(watchdogTimer); clearInterval(wanTimer); clearInterval(visitsTimer)
 }
 
 onMounted(() => {
@@ -433,14 +528,22 @@ onUnmounted(() => {
 
       <!-- visiting apps -->
       <div class="card">
-        <div class="card-header"><span class="card-title">正在访问</span></div>
+        <div class="card-header">
+          <span class="card-title">正在访问</span>
+          <span class="text-[11px] text-faint">{{ visitNote }}</span>
+        </div>
         <div class="card-body">
-        <div class="flex flex-wrap gap-4">
-          <div v-for="a in visiting" :key="a.id" class="flex items-center gap-2 text-[12px]">
-            <img :src="ICON + a.id + '.png'" class="w-7 h-7 rounded-lg bg-raised object-contain" @error="e => e.target.style.visibility = 'hidden'" />
-            <span>{{ a.name }}</span>
+        <div class="flex flex-wrap gap-2">
+          <div v-for="a in visiting" :key="a.key || a.id" class="flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-lg bg-raised border border-line">
+            <img v-if="a.icon" :src="ICON + a.id + '.png'" class="w-6 h-6 rounded object-contain" @error="e => e.target.style.visibility = 'hidden'" />
+            <span v-else class="w-6 h-6 rounded bg-surface grid place-items-center text-[10px] text-faint border border-line">{{ (a.name || '?').slice(0, 1) }}</span>
+            <span class="text-[12px]">{{ a.name }}</span>
+            <span v-if="a.bytes" class="text-[10px] text-faint tabular-nums">{{ fmtBytes(a.bytes) }}</span>
           </div>
-          <div v-if="!visiting.length" class="text-[12px] text-faint">暂无数据</div>
+          <div v-if="!visiting.length" class="text-[12px] text-faint">最近 10 分钟没有用户访问</div>
+        </div>
+        <div v-if="usingVisits && visitAgg.bgBytes" class="mt-2 text-[11px] text-faint">
+          另有后台流量 {{ fmtBytes(visitAgg.bgBytes) }}（系统心跳 / 联网探测 / 自动更新，已隐藏）
         </div>
         </div>
       </div>
@@ -571,9 +674,18 @@ onUnmounted(() => {
       </div>
 
       <div class="card p-5">
-        <div class="label mb-2">活跃 URL</div>
-        <div v-for="u in urls" :key="u.name" class="flex justify-between gap-2 text-[12px] py-1">
-          <span class="truncate">{{ u.name }}</span><span class="text-faint">{{ u.n }} 次</span>
+        <div class="flex items-baseline justify-between mb-2">
+          <span class="label">活跃域名</span>
+          <span class="text-[10px] text-faint">{{ usingVisits ? '按流量' : '按解析次数' }}</span>
+        </div>
+        <div v-for="u in urls" :key="u.name" class="py-1">
+          <div class="flex items-baseline justify-between gap-2 text-[12px]">
+            <span class="truncate">{{ u.name }}</span>
+            <span class="text-faint tabular-nums shrink-0">{{ u.bytes ? fmtBytes(u.bytes) : (u.n + ' 次') }}</span>
+          </div>
+          <div class="mt-0.5 text-[10px] text-faint truncate">
+            {{ u.app ? u.app.name : '未识别应用' }}<span v-if="u.devList && u.devList.length"> · {{ u.devList.slice(0, 2).join('、') }}{{ u.devList.length > 2 ? ' 等' + u.devList.length + '台' : '' }}</span>
+          </div>
         </div>
         <div v-if="!urls.length" class="text-[12px] text-faint">暂无数据</div>
       </div>
