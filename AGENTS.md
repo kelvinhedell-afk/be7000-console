@@ -1,0 +1,189 @@
+# AGENTS.md — 给 AI 智能体的执行说明书
+
+> **如果你是一个 AI 编程智能体，用户把这个仓库的链接丢给你，说「帮我在我的小米路由器上跑起来」——你就在正确的地方。**
+> 这一页是入口，读完就能动手。人类用户请读 [README.md](README.md)；只需要照做不想理解原理的，读 [docs/DEPLOY.md](docs/DEPLOY.md)。
+
+---
+
+## 0 三十秒理解这个项目
+
+| 问题 | 答案 |
+| --- | --- |
+| 它是什么 | 一套装在**小米路由器**（BE7000 / BE6500 Pro 等，aarch64，原厂固件自带 Docker）上的运维面板 |
+| 装在哪 | `/data/monitor`（约 3 MB）+ Docker 容器 `simple-docker` 的前端被替换 |
+| 依赖什么 | 原厂 Docker + 一个 U 盘（放 docker 数据与备份）+ 能进 shell |
+| 最小可行路径 | 开 SSH → 仓库拷到 U 盘 → `sh install.sh` |
+| 谁写的 | AI（代码、排障、文档）；人类只提供需求与授权。见 README 第 2 章 |
+
+**关键前提：没有 shell 就什么都装不了。** 所以你的第一个任务几乎总是 [开 SSH](docs/SSH.md)。
+
+---
+
+## 1 你的执行顺序（照这个走，别跳）
+
+```
+阶段 0  探测设备      ── 不登录也能做的 6 个检查
+阶段 1  判断 SSH      ── 有 → 阶段 3；没有 → 阶段 2
+阶段 2  拿到 root     ── docs/SSH.md（两条路径，先 A 后 B）
+阶段 3  部署          ── install.sh --dry-run → install.sh
+阶段 4  验收          ── selftest 54 项 + 5 个页面能打开
+阶段 5  交付           ── 给人类一份"装了什么/怎么用/怎么退"的说明
+```
+
+### 阶段 0 · 探测（不需要任何权限）
+
+把 `IP` 换成路由器地址（默认 `192.168.31.1`）：
+
+```sh
+# ① 是不是小米路由器
+curl -s -o /dev/null -w 'web=%{http_code}\n' "http://IP/"                        # 期望 200 或 302
+# ② 有没有 Docker 面板（SimpleDocker）
+curl -s -o /dev/null -w 'docker-ui=%{http_code}\n' "http://IP:9001/"              # 200 = 有
+# ③ 22 端口开没开
+nc -vz IP 22 2>&1 | tail -1                                                      # 或 Test-Netconnection（Windows）
+# ④ 是否已经装过本项目
+curl -s -o /dev/null -w 'monitor=%{http_code}\n' "http://IP:9002/"                # 200 = 已装
+# ⑤ ttyd 网页终端（已装本项目时有）
+curl -s -o /dev/null -w 'ttyd=%{http_code}\n' "http://IP:9003/"                   # 200 = 可用
+# ⑥ 固件版本（登录后）
+#    浏览器登录后台 → 设置 → 关于；或 shell 里 cat /etc/openwrt_release
+```
+
+判定表：
+
+| 探测结果 | 你该做什么 |
+| --- | --- |
+| `9002=200` 且 `9001=200` | **已装过本项目**。跳过阶段 2/3，直接阶段 4 验收，然后问人类要不要升级 |
+| `22` 通 | 有 SSH → 阶段 3 |
+| `22` 不通，但 `9001=200` | 走 [docs/SSH.md](docs/SSH.md) **路径 B（容器逃逸）**，这是 1.1.38+ 唯一走得通的路 |
+| `22` 不通，`9001` 也没有 | 路径 A 不成立、路径 B 没入口。告诉人类：先在后台装 Docker（应用商店），或考虑第三方固件（<https://openwrt.ai/>） |
+
+### 阶段 1 · 确认 SSH 可用
+
+```sh
+ssh -o BatchMode=yes -o ConnectTimeout=8 root@IP 'uname -m; cat /etc/openwrt_release'
+```
+
+- 成功 → 阶段 3。
+- 报 `no matching host key type` → 加 `-o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedKeyTypes=+ssh-rsa`。
+- **卡在 KEX 不动 / 连上没响应** → 这台设备的已知问题（见 [docs/SSH.md §8 Q1](docs/SSH.md)）。不要反复重试，改走 HTTP 通道：
+  ```sh
+  curl -s -u '' -H "Authorization: <token>" -X POST "http://IP:9002/cgi-bin/console" -d 'cmd=<base64>'   # 已装本项目时
+  ```
+  或浏览器开 `http://IP:9003`（ttyd 网页终端）。
+
+### 阶段 2 · 拿到 root
+
+严格按 [docs/SSH.md](docs/SSH.md) 走。**你需要人类提供一样东西：他自己电脑上的一把 SSH 公钥。** 不要替他生成后放在路由器上——公钥必须是**他自己持有私钥**的那一把。
+
+给他这段（贴进对话框即可）：
+
+```powershell
+ssh-keygen -t rsa -b 2048 -f $env:USERPROFILE\.ssh\be7000 -N '""'
+type $env:USERPROFILE\.ssh\be7000.pub
+```
+
+拿到 `ssh-rsa AAAA...` 那一行后，填进 [`device/extra/ssh-escape.sh`](device/extra/ssh-escape.sh) 的 `PUBKEY=`，让人类粘进 SimpleDocker 的容器终端执行。
+
+> 你无法代替他点浏览器里的容器终端，除非你有浏览器控制能力。没有就**明确告诉他点哪里**：`http://IP:9001` → 容器 → `simple-docker` → 终端。
+
+### 阶段 3 · 部署
+
+```sh
+# 3.1 把仓库放到路由器能读到的地方（U 盘最省事：拔下来插电脑拷，再插回去）
+ls /mnt/usb-*/                     # 找挂载点，优先挑含 mi_docker 的那个
+
+# 3.2 先干跑：它会打印每一步要做什么，不落盘
+cd /mnt/usb-XXXX/be7000-console
+sh install.sh --dry-run
+
+# 3.3 正式安装（幂等，可重复执行）
+sh install.sh
+
+# 3.4 想要 SSH 持久化（重启不丢）再加这个开关
+sh install.sh --with-ssh-persist
+```
+
+`install.sh` 做 7 件事：探测架构与磁盘 → 找 U 盘/网段/面板目录 → 备份原 crontab 到内存做去重 → 用 `tar` 管道部署 `device/{root,www,v2}` → 替换 `@USB@`/`@LAN@`/`@ADMIN_PASS@` 占位符 → 生成 `.selftest_auth`/`links.tsv`/`nas.conf`/`notify.conf` → 启 Docker 相关服务 + 写 15 条 cron + 自检。
+
+### 阶段 4 · 验收
+
+```sh
+sh /data/monitor/selftest.sh            # 期望：54 项，通过率 100%
+curl -s -o /dev/null -w '%{http_code}\n' http://IP:9001/     # 200
+curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
+```
+
+**必须真的打开一次浏览器看页面**（`http://IP:9001`）：概览、容器、行为管理、工具→系统自检、工具→备份与恢复。五个页面都要有数据，不能是空白或转圈。
+
+### 阶段 5 · 交付给人类
+
+按这个格式回答，别写成长篇报告：
+
+```
+装好了。
+- 面板 http://192.168.31.1:9001（admin / 你的路由器密码）
+- 自检 54/54；备份今天 03:35 自动跑，落在 U 盘 /backups/
+- 想改 NAS 备份：编辑 /data/monitor/nas.conf 三行
+- 想全部拆掉：sh uninstall.sh
+```
+
+---
+
+## 2 红线（做了就要出事）
+
+| 红线 | 为什么 |
+| --- | --- |
+| **不要刷机、不要改分区表、不要动 `/etc/config/network`** | 会断网/变砖，超出本项目范围 |
+| **不要开 22/9001/9002 到公网** | 等于把 root 送人 |
+| **不要把用户的密码、私钥、公钥指纹写进任何文件或仓库** | 本仓库是公开的 |
+| **`iptables` 的 DNS 劫持规则改动前先确认** | 写错会全家断网 |
+| **`/data` 只有 21 MB** | 任何大文件（>2 MB）都不要放 `/data`，用 U 盘 + 软链 |
+| **不要相信 `df` 之外的"应该够"** | BusyBox 的 `find` 没有 `-mtime`，保留策略会静默失效 |
+| **改动前先备份** | `sh /data/monitor/backup.sh run`，或至少 `tar` 一份 `/data/monitor` 到 U 盘 |
+| **不确定就问人类** | 尤其是"要不要恢复/覆盖/重启"这种不可逆动作 |
+
+---
+
+## 3 已知坑（省你两小时）
+
+| 现象 | 原因 | 解法 |
+| --- | --- | --- |
+| `find: unrecognized: -mtime` | BusyBox 1.25.1 的 `find` 没这个选项 | 按文件名日期排序后 `head -n -N` 删除 |
+| 大文件上传被掐断 | `uhttpd` 默认 `script_timeout=60` | 启动加 `-t 600` |
+| CGI 里读到空的请求体 | `QS=$(cat)` 会把二进制/大表单吃掉 | 二进制上传分支跳过 `cat` |
+| 只推 JS 不推 index.html，页面白屏 | bundle 文件名带 hash，index.html 引用旧名 | 每次同批推 `index.html` + `assets/` |
+| PowerShell 改 UTF-8 中文源码后乱码 | `Get-Content -Raw \| Set-Content -Encoding utf8` 会发生 GBK 二次编码 | 用编辑器/`write` 工具改，禁止 PowerShell 重写文本 |
+| `nohup: not found` | BusyBox 精简掉了 | 用 `( cmd >/tmp/x.log 2>&1 & )` |
+| SSH 连上无响应 | Dropbear 在 KEX 阶段卡死（本机已知） | 重启 dropbear，或改走 `:9002` / `:9003` |
+
+---
+
+## 4 仓库地图（你要读哪个文件）
+
+| 你想做的事 | 读这个 |
+| --- | --- |
+| 开 SSH / 持久化 / 回滚 | [docs/SSH.md](docs/SSH.md) |
+| 部署细节 / 手动装 / 占位符机制 | [docs/DEPLOY.md](docs/DEPLOY.md) |
+| 备份与恢复的 5 种入口 | [docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md) |
+| 自检 54 项都查什么 | [docs/SELFTEST.md](docs/SELFTEST.md) |
+| 页面坏了 / CGI 报错 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) |
+| 整体架构与数据流 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| 第三方资料与引用出处 | [docs/REFERENCES.md](docs/REFERENCES.md) |
+| 改前端 | [webui/](webui/)（Vue3 + Vite，`pnpm build`） |
+| 改设备脚本 | [device/root/](device/root/) 与 [device/www/cgi-bin/](device/www/cgi-bin/) |
+
+---
+
+## 5 如果你要改代码
+
+- 设备侧是 **POSIX sh + BusyBox**：没有 `bash`、没有 `jq`、没有 `python`、没有 `sha256sum`（有 `md5sum`、`lua`、`curl`）。写完必须 `sh -n` 过一遍。
+- `/etc` 是 **ramfs**：任何对 `/etc` 的修改都要靠 `/data/ssh_persist/init.sh` 或 cron 在每次开机重打。
+- 前端改完要 `pnpm build`，把 `dist/index.html` 与 `dist/assets/*` **同批**部署到 `/data/monitor/v2/`，再 `docker cp` 进容器（`tools/build.sh` 有示例）。
+- 提交前跑一次自检：`sh /data/monitor/selftest.sh`，通过率必须回到 100%。
+
+---
+
+## 6 一句话
+
+**这个仓库是"人类出题、AI 干活"的产物。你要做的不是重新设计它，而是判断这台设备的当前状态，然后把它装上去、验一遍、把结果讲清楚。**
