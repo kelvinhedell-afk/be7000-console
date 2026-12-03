@@ -156,6 +156,8 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 | PowerShell 改 UTF-8 中文源码后乱码 | `Get-Content -Raw \| Set-Content -Encoding utf8` 会发生 GBK 二次编码 | 用编辑器/`write` 工具改，禁止 PowerShell 重写文本 |
 | `nohup: not found` | BusyBox 精简掉了 | 用 `( cmd >/tmp/x.log 2>&1 & )` |
 | SSH 连上无响应 | Dropbear 在 KEX 阶段卡死（本机已知） | 重启 dropbear，或改走 `:9002` / `:9003` |
+| 首屏卡 6–12 秒 / 图标时有时无 / 数据是旧的 | 跨源 + `Authorization` 头触发 CORS 预检，预检毒化 uhttpd 的 keep-alive 连接池 | 令牌走 `?k=`、不带非安全列表头、不用 `cache:'no-store'`；uhttpd 加 `-k 1`。见 [docs/VISITS.md §6](docs/VISITS.md) |
+| 「正在访问」只有两三个应用 / 全是 `ipw.cn` 这类域名 | 错把 AdGuard DNS 日志当访问记录；应用按「首个命中」归属 | 用 `/cgi-bin/visits` 的真实连接 + `apps.js` 的最长后缀。见 [docs/VISITS.md](docs/VISITS.md) |
 
 ---
 
@@ -168,6 +170,7 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 | 备份与恢复的 5 种入口 | [docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md) |
 | 自检 54 项都查什么 | [docs/SELFTEST.md](docs/SELFTEST.md) |
 | 页面坏了 / CGI 报错 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) |
+| 「正在访问」不对 / 首屏卡 6–12 秒 | [docs/VISITS.md](docs/VISITS.md)（真实流量数据源 + CORS 预检毒化复盘） |
 | 整体架构与数据流 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | 第三方资料与引用出处 | [docs/REFERENCES.md](docs/REFERENCES.md) |
 | 改前端 | [webui/](webui/)（Vue3 + Vite，`pnpm build`） |
