@@ -1,0 +1,146 @@
+#!/bin/sh
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+printf '\r\n'
+
+tok=${HTTP_AUTHORIZATION#Bearer }
+if [ -z "$tok" ]; then tok=$(printf "%s" "&$QUERY_STRING&" | sed -n 's/.*&k=\([^&]*\).*/\1/p'); fi
+AUTH=/tmp/xq_live.auth
+now=$(date +%s)
+ok=0
+if [ -f "$AUTH" ]; then
+  ats=$(cut -f1 "$AUTH" 2>/dev/null)
+  atok=$(cut -f2 "$AUTH" 2>/dev/null)
+  if [ "$atok" = "$tok" ] && [ -n "$ats" ] && [ $((now - ats)) -lt 300 ]; then ok=1; fi
+fi
+if [ $ok -ne 1 ]; then
+  if [ -n "$tok" ]; then
+    c=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+    if [ "$c" = "200" ]; then ok=1; printf '%s\t%s\n' "$now" "$tok" > "$AUTH"; fi
+  fi
+fi
+if [ $ok -ne 1 ]; then
+  printf '{"ok":false,"code":401,"msg":"unauthorized"}'
+  exit 0
+fi
+
+WIN=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*win=\([0-9]*\).*/\1/p')
+[ -z "$WIN" ] && WIN=600
+[ "$WIN" -lt 60 ] && WIN=60
+[ "$WIN" -gt 3600 ] && WIN=3600
+
+D=/tmp/visits
+mkdir -p "$D" 2>/dev/null
+touch "$D/agg.tsv" "$D/conn.tsv" 2>/dev/null
+
+# IP -> MAC 映射（IPv4 ARP + IPv6 邻居），连接源地址统一折算成 MAC
+{
+  awk 'NR > 1 && $4 != "" && $4 != "00:00:00:00:00:00" { print $1 "\t" $4 }' /proc/net/arp 2>/dev/null
+  ip -6 neigh show 2>/dev/null | awk '/lladdr/ { for (i = 1; i <= NF; i++) if ($i == "lladdr") print $1 "\t" $(i + 1) }'
+} | tr 'A-F' 'a-f' > "$D/ipmac.tsv" 2>/dev/null
+
+curl -s -m 4 -o "$D/cur.json" http://127.0.0.1:9999/connections 2>/dev/null
+sz=$(wc -c < "$D/cur.json" 2>/dev/null | tr -d ' ')
+[ -z "$sz" ] && sz=0
+if [ "$sz" -lt 20 ]; then
+  printf '{"ok":false,"err":"clash-unavailable","rows":[]}'
+  exit 0
+fi
+
+# 解析 Clash 连接快照 -> id src host up dn（src 优先用 MAC）
+awk -F'\t' 'FILENAME == ARGV[1] { if (NF >= 2) mac[$1] = $2; next }
+{
+  buf = buf $0
+}
+END {
+  n = split(buf, rec, /"id":"/)
+  for (i = 2; i <= n; i++) {
+    s = rec[i]
+    id = substr(s, 1, index(s, "\"") - 1)
+    ip = ""; host = ""; sn = ""; up = 0; dn = 0
+    if (match(s, /"sourceIP":"[^"]*"/)) ip = substr(s, RSTART + 12, RLENGTH - 13)
+    if (match(s, /"host":"[^"]*"/)) host = substr(s, RSTART + 8, RLENGTH - 9)
+    if (host == "" && match(s, /"sniffHost":"[^"]*"/)) host = substr(s, RSTART + 13, RLENGTH - 14)
+    if (match(s, /"upload":[0-9]+/)) up = substr(s, RSTART + 9, RLENGTH - 9)
+    if (match(s, /"download":[0-9]+/)) dn = substr(s, RSTART + 11, RLENGTH - 11)
+    gsub(/[^A-Za-z0-9._:\-]/, "", host)
+    gsub(/[^A-Za-z0-9._:]/, "", ip)
+    if (host == "" || ip == "") continue
+    src = (ip in mac) ? mac[ip] : ip
+    printf "%s\t%s\t%s\t%d\t%d\n", id, src, host, up, dn
+  }
+}' "$D/ipmac.tsv" "$D/cur.json" > "$D/now.tsv" 2>/dev/null
+
+now=$(date +%s)
+awk -F'\t' -v now="$now" -v win="$WIN" -v D="$D" '
+BEGIN { OFS = "\t" }
+FILENAME == ARGV[1] {
+  if (NF >= 5) { k = $1 "|" $2; a[k] = $3 + 0; l[k] = $4 + 0; cn[k] = $5 + 0 }
+  next
+}
+FILENAME == ARGV[2] {
+  if (NF >= 6) { u[$1] = $4 + 0; d[$1] = $5 + 0; ss[$1] = $2; hh[$1] = $3; tk[$1] = $6 + 0 }
+  next
+}
+{
+  if (NF < 5) next
+  id = $1; src = $2; host = $3; up = $4 + 0; dn = $5 + 0
+  if (id in u) { add = (up - u[id]) + (dn - d[id]); if (add < 0) add = 0 }
+  else { add = up + dn }
+  k = src "|" host
+  a[k] = (k in a ? a[k] : 0) + add
+  l[k] = now
+  if (!(id in u)) cn[k] = (k in cn ? cn[k] : 0) + 1
+  nu[id] = up; nd[id] = dn; ns[id] = src; nh[id] = host; nt[id] = now
+  live++
+}
+END {
+  for (k in a) {
+    if (now - l[k] <= win) {
+      split(k, p, "|")
+      printf "%s\t%s\t%d\t%d\t%d\n", p[1], p[2], a[k], l[k], cn[k] + 0 >> (D "/agg.new")
+    }
+  }
+  for (id in nu) printf "%s\t%s\t%s\t%d\t%d\t%d\n", id, ns[id], nh[id], nu[id], nd[id], nt[id] >> (D "/conn.new")
+  for (id in u) if (!(id in nu) && now - tk[id] < 300) printf "%s\t%s\t%s\t%d\t%d\t%d\n", id, ss[id], hh[id], u[id], d[id], tk[id] >> (D "/conn.new")
+  printf "%d\n", live + 0 > (D "/live.txt")
+}
+' "$D/agg.tsv" "$D/conn.tsv" "$D/now.tsv" 2>/dev/null
+
+[ -f "$D/agg.new" ] && mv -f "$D/agg.new" "$D/agg.tsv"
+[ -f "$D/conn.new" ] && mv -f "$D/conn.new" "$D/conn.tsv"
+LIVE=$(tr -d ' \n' < "$D/live.txt" 2>/dev/null)
+[ -z "$LIVE" ] && LIVE=0
+
+awk -F'\t' -v now="$now" -v win="$WIN" -v live="$LIVE" '
+BEGIN { OFS = "" }
+{
+  if (NF < 5) next
+  if (now - $4 > win) next
+  c++
+  S[c] = $1; H[c] = $2; B[c] = $3 + 0; L[c] = $4 + 0; N[c] = $5 + 0
+}
+END {
+  top = c < 400 ? c : 400
+  for (i = 1; i <= top; i++) {
+    m = i
+    for (j = i + 1; j <= c; j++) if (B[j] > B[m]) m = j
+    if (m != i) { t = B[i]; B[i] = B[m]; B[m] = t; t = S[i]; S[i] = S[m]; S[m] = t; t = H[i]; H[i] = H[m]; H[m] = t; t = L[i]; L[i] = L[m]; L[m] = t; t = N[i]; N[i] = N[m]; N[m] = t }
+  }
+  printf "{\"ok\":true,\"ts\":%d,\"win\":%d,\"live\":%d,\"rows\":[", now, win, live
+  for (i = 1; i <= top; i++) {
+    if (i > 1) printf ","
+    printf "[\"%s\",\"%s\",%d,%d,%d]", S[i], H[i], B[i], L[i], N[i]
+  }
+  printf "]}\n"
+}' "$D/agg.tsv"
