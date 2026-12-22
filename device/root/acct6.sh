@@ -13,8 +13,15 @@ trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 
 ip6tables -w 2 -n -L XQ6_UP >/dev/null 2>&1 || ip6tables -w 2 -N XQ6_UP
 ip6tables -w 2 -n -L XQ6_DOWN >/dev/null 2>&1 || ip6tables -w 2 -N XQ6_DOWN
-ip6tables -w 2 -C FORWARD -j XQ6_UP >/dev/null 2>&1 || ip6tables -w 2 -I FORWARD 1 -j XQ6_UP
-ip6tables -w 2 -C FORWARD -j XQ6_DOWN >/dev/null 2>&1 || ip6tables -w 2 -I FORWARD 2 -j XQ6_DOWN
+# 计数链要在 FORWARD 最前面，避免被 Clash 的 -o utun ACCEPT 规则绕过；
+# 但只有不在最前时才重排（删除再插入会清零计数器，不能每 5 分钟做一次）。
+TOP6=$(ip6tables -w 2 -L FORWARD -n --line-numbers 2>/dev/null | awk 'NR==3||NR==4{print $2}' | tr '\n' ' ')
+if [ "$TOP6" != "XQ6_UP XQ6_DOWN " ]; then
+  while ip6tables -w 2 -D FORWARD -j XQ6_UP 2>/dev/null; do :; done
+  while ip6tables -w 2 -D FORWARD -j XQ6_DOWN 2>/dev/null; do :; done
+  ip6tables -w 2 -I FORWARD 1 -j XQ6_UP
+  ip6tables -w 2 -I FORWARD 2 -j XQ6_DOWN
+fi
 
 ADDRS=$(ip -6 neigh show dev br-lan 2>/dev/null | awk '$2=="lladdr" && $1 ~ /^2[0-9a-f]/ {print $1}' | sort -u)
 for a in $ADDRS; do
@@ -53,13 +60,12 @@ awk -v last="$LAST" -v day="$DAY" -v flow="$FLOW" '
   {
     mac=$1; up=$2; dn=$3
     du=up-(mac in lu?lu[mac]:0); dd=dn-(mac in ld?ld[mac]:0)
-    if(du<0)du=0; if(dd<0)dd=0
+    if(du<0)du=up; if(dd<0)dd=dn   # 计数器被重置时按「从头累计」计，否则整段流量丢失
     cur[mac]=up" "dn
     if (du+dd>0 && (mac in mac2ip)) print day, "-", mac2ip[mac], du, dd >> flow
   }
   END { OFS=" "; for (m in cur) print m, cur[m] > tmp }
   ' /tmp/xq6by.tsv
-mv "$LAST.tmp" "$LAST" 2>/dev/null
 mv "$LAST.tmp" "$LAST" 2>/dev/null
 rm -f /tmp/xq6u.tsv /tmp/xq6d.tsv /tmp/xq6mac.tsv /tmp/xq6by.tsv /tmp/xq4map.tsv
 echo "acct6: addrs=$(echo $ADDRS | wc -w) devices=$(wc -l < "$LAST" 2>/dev/null)"

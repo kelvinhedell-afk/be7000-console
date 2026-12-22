@@ -41,14 +41,15 @@ END {
     cd = (ip in d) ? d[ip] : 0
     du = cu - ((ip in ou) ? ou[ip] : cu)
     dd = cd - ((ip in od) ? od[ip] : cd)
-    if (du < 0) { du = 0 }
-    if (dd < 0) { dd = 0 }
+    # 计数器被重置（规则重排/重启）时当前值小于上次：增量就是当前值本身
+    if (du < 0) { du = cu }
+    if (dd < 0) { dd = cd }
     ru = (dt > 0) ? du / dt : 0
     rd = (dt > 0) ? dd / dt : 0
     tu = cu - ((ip in bu) ? bu[ip] : 0)
     td = cd - ((ip in bd) ? bd[ip] : 0)
-    if (tu < 0) { tu = 0 }
-    if (td < 0) { td = 0 }
+    if (tu < 0) { tu = cu }
+    if (td < 0) { td = cd }
     printf "%s\t%d\t%d\t%d\t%d\n", ip, ru, rd, tu, td > rfile
     printf "%d\t%s\t%d\t%d\n", now, ip, cu, cd > nsf
   }

@@ -349,17 +349,36 @@ const usingVisits = computed(() => visitAgg.value.has)
 const visiting = computed(() => usingVisits.value ? (visitAgg.value.list || []) : dnsVisiting.value)
 const urls = computed(() => usingVisits.value ? visitAgg.value.hosts : dnsUrls.value)
 const visitNote = computed(() => {
-  if (usingVisits.value) return '近 10 分钟 · ' + fmtBytes(visitAgg.value.total)
+  // 标题只显示可见的前台流量：原先把被隐藏的后台流量也算进去，数字和下面的 chip 对不上
+  if (usingVisits.value) return '近 10 分钟 · ' + fmtBytes(Math.max(0, visitAgg.value.total - visitAgg.value.bgBytes))
   return 'DNS 记录（实时连接不可用）'
 })
-const topDevices = computed(() => clients.value.slice().sort((a, b) => (b.today_up + b.today_down) - (a.today_up + a.today_down)).slice(0, 8))
-const topRate = computed(() => clients.value.slice().sort((a, b) => (b.rate_up + b.rate_down) - (a.rate_up + a.rate_down)).slice(0, 8))
+// 只列真正有流量的设备：0 流量 / 0 速率的在线表占位行不占 Top8
+const topDevices = computed(() => clients.value
+  .filter(c => (c.today_up || 0) + (c.today_down || 0) > 0)
+  .slice().sort((a, b) => (b.today_up + b.today_down) - (a.today_up + a.today_down)).slice(0, 8))
+// 活跃终端按“当前速率优先、今日流量兜底”排；全 0 的空闲设备不占榜
+const topRate = computed(() => clients.value
+  .filter(c => (c.rate_up || 0) + (c.rate_down || 0) > 0 || (c.today_up || 0) + (c.today_down || 0) > 0)
+  .slice().sort((a, b) => {
+    const dr = ((b.rate_up || 0) + (b.rate_down || 0)) - ((a.rate_up || 0) + (a.rate_down || 0))
+    if (dr !== 0) return dr
+    return ((b.today_up || 0) + (b.today_down || 0)) - ((a.today_up || 0) + (a.today_down || 0))
+  }).slice(0, 8))
 const COLORS = ['#F5A524', '#6EA8FE', '#3DD68C', '#F0584A', '#B794F6', '#4FD1C5', '#E2B93B']
 const catShare = computed(() => {
+  // 占比按流量（字节）算，不是按“应用个数”算；DNS 回退时没有字节才退回计数
   const m = {}
-  for (const a of visiting.value) m[a.cat || '其他'] = (m[a.cat || '其他'] || 0) + 1
+  let weight = 0
+  for (const a of visiting.value) {
+    const w = usingVisits.value ? (Number(a.bytes) || 0) : 1
+    if (w <= 0) continue
+    const k = a.cat || '其他'
+    m[k] = (m[k] || 0) + w
+    weight += w
+  }
   const keys = Object.keys(m).sort((a, b) => m[b] - m[a])
-  const total = keys.reduce((s, k) => s + m[k], 0) || 1
+  const total = weight || 1
   let acc = 0
   const parts = keys.map((k, i) => {
     const from = acc
@@ -367,7 +386,7 @@ const catShare = computed(() => {
     return { name: k, n: m[k], pct: Math.round((m[k] / total) * 100), color: COLORS[i % COLORS.length], from, to: acc }
   })
   const gradient = parts.map(p => p.color + ' ' + p.from.toFixed(1) + '% ' + p.to.toFixed(1) + '%').join(', ')
-  return { parts, gradient, total: keys.reduce((s, k) => s + m[k], 0) }
+  return { parts, gradient, total: visiting.value.length }
 })
 const maxToday = computed(() => Math.max(1, ...topDevices.value.map(c => c.today_up + c.today_down)))
 
@@ -558,18 +577,17 @@ onUnmounted(() => {
         </div>
         <div class="card-body">
         <div class="flex flex-wrap gap-2">
-          <div v-for="a in visiting" :key="a.key || a.id" class="flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-lg bg-raised border border-line">
-            <img v-if="a.icon" :src="ICON + a.id + '.png'" class="w-6 h-6 rounded object-contain" @error="e => e.target.style.visibility = 'hidden'" />
+          <div v-for="a in visiting" :key="a.key || a.id" class="flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-lg bg-raised border border-line"
+            :title="a.quic ? 'QUIC 加密流量（UDP/443，由连接表统计，无域名）' : ''">
+            <img v-if="a.icon && ((a.app && a.app.id) || a.id)" :src="ICON + ((a.app && a.app.id) || a.id) + '.png'" class="w-6 h-6 rounded object-contain" @error="e => e.target.style.visibility = 'hidden'" />
             <span v-else class="w-6 h-6 rounded bg-surface grid place-items-center text-[10px] text-faint border border-line">{{ a.quic ? '🔒' : (a.name || '?').slice(0, 1) }}</span>
             <span class="text-[12px]">{{ a.name }}</span>
             <span v-if="a.bytes" class="text-[10px] text-faint tabular-nums">{{ fmtBytes(a.bytes) }}</span>
           </div>
           <div v-if="!visiting.length" class="text-[12px] text-faint">最近 10 分钟没有用户访问</div>
         </div>
-        <div v-if="usingVisits && (visitAgg.bgBytes || visitAgg.quicBytes)" class="mt-2 text-[11px] text-faint">
-          <span v-if="visitAgg.bgBytes">另有后台流量 {{ fmtBytes(visitAgg.bgBytes) }}（系统心跳 / 联网探测 / 自动更新，已隐藏）</span>
-          <span v-if="visitAgg.bgBytes && visitAgg.quicBytes"> · </span>
-          <span v-if="visitAgg.quicBytes">QUIC 加密流量 {{ fmtBytes(visitAgg.quicBytes) }}（UDP/443，由连接表统计，无域名）</span>
+        <div v-if="usingVisits && visitAgg.bgBytes" class="mt-2 text-[11px] text-faint">
+          <span>另有后台流量 {{ fmtBytes(visitAgg.bgBytes) }}（系统心跳 / 联网探测 / 自动更新，已隐藏；QUIC 已在上方单独列出）</span>
         </div>
         </div>
       </div>

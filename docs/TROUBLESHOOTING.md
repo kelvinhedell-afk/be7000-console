@@ -340,5 +340,22 @@ token 抄错，或复制时带了空格。`notify.conf` 里 `TOKEN=` 后面直�
 
 ### 视频流量不计入「正在访问」
 
-Clash 只代理 TCP，UDP / QUIC 不走它。部分 YouTube / 抖音走 QUIC，所以字节数偏低——这是数据源限制，不是 bug。
+Clash 只代理 TCP，UDP / QUIC 不走它。部分 YouTube / 抖音走 QUIC，所以字节数偏低——这是数据源限制，不是 bug。2026-12-23 起 QUIC 由 `visits` 的 conntrack 兜底统计（见 [VISITS.md](VISITS.md) §7）。
+
+### 「用户流量 Top8」明显偏小、和网关流量差很多
+
+**根因**：Clash/ShellCrash 会把 `-o utun -j ACCEPT` 规则插到 `FORWARD` 最前面，`XQ_UP/XQ_DOWN` 排在它后面就只统计直连流量，TUN 流量全部绕过。
+
+**修法**：`acct.sh` / `acct6.sh` 每次采样前检查 `iptables -L FORWARD -n --line-numbers` 的前两条是不是 `XQ_UP XQ_DOWN`，不是才删除重排到 1、2（IPv6 同理）。**只有不在最前时才重排**——删除再插入会清零计数器，每 5 分钟做一次会丢数据。计数器真的被重置时（重排/重启），acct/rate/clients 按「当前值就是重置后新累计的流量」处理。
+
+### 「活跃终端 Top8」被 0 B/s 的设备占满，或出现重复设备 / 172.17.x / 192.0.0.x
+
+- `clients` 只收 `192.168.x.x` 且 ARP `Flags=0x2`（完整）的条目，`0x0` 失败条目、docker 网段、局域网外地址不再出现。
+- 同一个 MAC 在 dhcp.leases / ARP 里可能有多个 IP（跨 192.168.31 / 32 两段）：按 MAC 合并成一条，展示 IP 取「在线优先、今日流量大」，今日流量和速率也按 MAC 求和。
+- 活跃榜按「当前速率优先、今日流量兜底」排序，0 B/s 且今日 0 流量的设备不进榜；Top8 同样过滤 0 流量设备。
+
+### 「正在访问」标题数字和下面 chip 之和对不上 / 出现几十 MB 的假峰值
+
+- 标题原来把被隐藏的后台流量也算进去，改成 `total - bgBytes`，和 chip 之和一致；后台流量单独一行写在脚注。
+- QUIC 的键从 `IP|源端口` 改成 `IP|源端口|目的地址`：浏览器复用同一个本地 UDP 端口连不同服务器时，旧实现会拿新会话的小计数减旧会话的大计数，一次爆出 410 MB 假峰值（详见 [VISITS.md](VISITS.md) §7）。
 

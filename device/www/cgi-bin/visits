@@ -88,11 +88,15 @@ $3 == "udp" {
     else if (index(a[i], "bytes=") == 1) { b1 = substr(a[i], 7) + 0; break }
   }
   if (dp != "443" || sp == "") next
-  k = ip "|" sp
-  if (k in skip) next
+  # 浏览器会复用同一个本地 UDP 端口去连不同的 QUIC 服务器；只按 ip|sport 做键会把
+  # 新会话的累计字节减去旧会话的小值，一次性爆出几十上百 MB（曾见 410MB 的假峰值）。
+  # 键里带上目的地址，会话不再串台；conntrack 消失后旧键自然被丢出快照。
   split(h[3], b, " ")
+  dst = b[1]
+  if ((ip "|" sp) in skip) next
   b2 = 0
   for (i = 2; i <= length(b); i++) if (index(b[i], "bytes=") == 1) { b2 = substr(b[i], 7) + 0; break }
+  k = ip "|" sp "|" dst
   v[k] = b1 + b2
 }
 END { for (k in v) print k "\t" v[k] }' "$D/ipmac.tsv" "$D/clashudp.tsv" /proc/net/nf_conntrack > "$D/quic.raw" 2>/dev/null

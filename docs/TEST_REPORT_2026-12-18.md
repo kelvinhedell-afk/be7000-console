@@ -62,3 +62,27 @@ CGI 规范要求在响应头与响应体之间输出空行。20 个 CGI 在令�
 
 - **补齐 `webui/scripts/`**：把工作区外层的 `mobile-audit.mjs`、`mobile-preflight.mjs`、`README.md` 收入包内，`package.json` 里的 `mobile:*` 命令不再因脚本缺失失败。预检仍报 `.input` 13px 阻断，经核对 `style.css` 的 `@media (max-width:767px)` 与 `html.phone` 已覆写为 16px，属静态扫描误报，未改样式。
 - **`install.sh` 保护 `@@USB@@` 标记**：`subst()` 的 `@USB@` 替换会把 `backup.sh`、`backup_restore.sh` 里的 `@@USB@@` 改成 `@<usb>@`，导致新装机的恢复标记与老备份不一致。现在替换前先换成哨兵、替换后还原。已在路由器 BusyBox sh 下验证：新逻辑保留 `@@USB@@`，`sh -n` 通过。
+
+## 概览 Top8 与「正在访问」修复（2026-12-23）
+
+**根因与改动**
+
+| 问题 | 根因 | 改动 |
+| --- | --- | --- |
+| 用户流量 Top8 偏小（当日设备合计 48.9 MB vs 网关 4.46 GiB） | Clash/ShellCrash 的 `-o utun -j ACCEPT` 插在 `FORWARD` 最前，`XQ_UP/XQ_DOWN` 只统计直连流量 | `acct.sh`/`acct6.sh` 每轮把 XQ 计数链顶到 `FORWARD` 1/2，**检查前两条已是 XQ 就不重排**（避免计数器被清零）；计数器真的重置时按「当前值即增量」处理（acct/rate/clients 三处） |
+| 活跃终端 Top8 被 0 B/s 设备占满、重复设备、172.17.x/192.0.0.x 混入 | `clients` 的 ARP 不筛 Flags 与网段、按 IP 不按 MAC 去重；前端按瞬时速率排、不过滤 0 | `clients` 只收 `192.168.x` + `0x2` 的 ARP，按 MAC 合并（展示 IP 在线优先/流量大者，流量与速率求和）；`Overview.vue` 过滤 0 流量设备，活跃榜速率优先/今日兜底 |
+| 正在访问标题 57.9 MB 与 chip 之和 18.3 MB 对不上 | 标题用了含后台流量的 total | 标题改为 `total - bgBytes`；脚注只留后台流量，不再重复 QUIC |
+| QUIC 假峰值 410 MB | 会话键只用 `IP|源端口`，本地端口复用到别的服务器后新计数减旧计数 | 键加目的地址：`IP|源端口|目的地址` |
+| 「正在访问」应用图标全不加载 | chip 用 `a.id` 拼图标 URL，但条目里只有 `a.app.id` | 图标取 `(a.app && a.app.id) || a.id` |
+
+**验证（2026-12-23 03:26–03:31，路由器实测）**
+- `sh -n`：acct.sh、acct6.sh、rate.sh、clients、visits 全部通过。
+- `iptables -L FORWARD -n --line-numbers`：第 1、2 条为 `XQ_UP`/`XQ_DOWN`；`ip6tables` 同（`XQ6_UP`/`XQ6_DOWN`）。
+- 连续跑两次 `acct.sh`，XQ 计数器值完全不变（未再清零）；插入一条临时规则制造「不在最前」后跑 `acct.sh`，XQ 被顶回 1/2，且该轮 flow 仍记录了增量。
+- `/cgi-bin/clients`：28 条，无重复 MAC、无 `192.168.32.x`/`172.17.x`/`192.0.0.x`；间隔 9 秒请求两次，速率非零（如 MiWiFi-RD18 116/50 B/s、OnePlus-Ace 11/6 B/s），今日流量持续累加（OnePlus-Ace 7.85/37.12 MB）。
+- `/cgi-bin/visits`：`ok=true`，quic 无 410 MB 峰值（19.3 MB 属手机真实 QUIC 流量）。
+- 无头 Chrome 渲染概览：正在访问 23.0 MB（QUIC 19.3 + GitHub 2.4 + …，与 chip 之和一致），脚注「另有后台流量 64.3 MB」；用户流量 Top8 全部为真实设备、无 0 流量项；活跃终端 Top8 无幽灵设备。
+- 设备自检 54/54（100%）。
+- 新前端 `index-Hvedz7SQ.js`（240113 B）+ `index-B3DgKHHv.css` 已同步到 `/data/monitor/v2` 并 `docker cp` 进 `simple-docker`，容器内 `index.html` md5 与 v2 一致（6a070cc69a7dac573996768fcf45e167）。旧 bundle 已从 v2 清理。
+- 文档：VISITS.md §7（QUIC 键与端口复用坑）、TROUBLESHOOTING.md 新增三节、本报告。
+

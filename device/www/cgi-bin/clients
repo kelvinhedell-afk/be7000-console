@@ -136,10 +136,12 @@ awk -v bf="$BLOCKFILE" -v rf="$REMARKFILE" -v pf="$POLICYFILE" -v acc="$ACC" -v 
     next
   }
   FILENAME == "/proc/net/arp" {
-    if (FNR > 1 && $4 != "00:00:00:00:00:00" && $1 ~ /^[0-9]+\./) {
+    # 只收 LAN 网段、Flags=0x2（完整）的 ARP：0x0 的失败/过期条目是幽灵设备，
+    # 172.17.x（docker）与 192.0.0.x 之类的地址也不是终端。
+    if (FNR > 1 && $3 == "0x2" && $4 != "00:00:00:00:00:00" && $1 ~ /^192\.168\.[0-9]+\.[0-9]+$/) {
       ip = $1
       if (!(ip in seen)) { seen[ip] = 1; order[++n] = ip; M[ip] = $4; H[ip] = "" }
-      if ($3 == "0x2") online[ip] = 1
+      online[ip] = 1
     }
     next
   }
@@ -159,20 +161,45 @@ awk -v bf="$BLOCKFILE" -v rf="$REMARKFILE" -v pf="$POLICYFILE" -v acc="$ACC" -v 
     }
     while ((getline l < lu) > 0) { split(l, z, " "); if (z[1] != "") live_up[z[1]] = z[2] }
     while ((getline l < ld) > 0) { split(l, z, " "); if (z[1] != "") live_dn[z[1]] = z[2] }
+    # 同一设备可能在 dhcp.leases 有旧 IP、在 ARP 有另一个 IP，或跨 192.168.31/32 两段：
+    # 先按 IP 累计流量/速率，再按 MAC 合并成一条，展示 IP 取“在线优先、今日流量大”。
     printf "["
     first = 1
+    nm = 0
     for (i = 1; i <= n; i++) {
       ip = order[i]
       if (ip == "" || ip == "0.0.0.0") continue
+      mac = toupper(M[ip])
+      if (mac == "" || mac == "00:00:00:00:00:00") continue
+      # 计数器被重置时 live < last：当前值就是重置后新累计的流量
+      dl = 0; if ((ip in live_up) && (ip in last_up)) { dl = live_up[ip] - last_up[ip]; if (dl < 0) dl = live_up[ip] }
+      dd = 0; if ((ip in live_dn) && (ip in last_dn)) { dd = live_dn[ip] - last_dn[ip]; if (dd < 0) dd = live_dn[ip] }
+      tu = (ip in fu ? fu[ip] : 0) + dl
+      td = (ip in fd ? fd[ip] : 0) + dd
+      if (tu < 0) tu = 0
+      if (td < 0) td = 0
+      ru = (ip in rt_up ? rt_up[ip] : 0)
+      rd = (ip in rt_dn ? rt_dn[ip] : 0)
+      if (!(mac in mac_order)) { mac_order[mac] = ++nm; mac_list[nm] = mac }
+      sum_tu[mac] += tu; sum_td[mac] += td
+      sum_ru[mac] += ru; sum_rd[mac] += rd
+      sum_tu_all[mac] += (ip in tt_up ? tt_up[ip] : 0)
+      sum_td_all[mac] += (ip in tt_dn ? tt_dn[ip] : 0)
+      if (ip in online) mac_online[mac] = 1
+      on = (ip in online) ? 1 : 0
+      tot = tu + td
+      if (!(mac in pick) || on > pickon[mac] || (on == pickon[mac] && tot > picktot[mac])) {
+        pick[mac] = ip; pickon[mac] = on; picktot[mac] = tot
+      }
+    }
+    for (j = 1; j <= nm; j++) {
+      mac = mac_list[j]
+      ip = pick[mac]
       if (!first) printf ","
       first = 0
       host = H[ip]; gsub(/"/, "", host)
       ru = remark[ip]; gsub(/"/, "", ru)
-      tu = (ip in fu ? fu[ip] : 0) + (((ip in live_up) && (ip in last_up)) ? (live_up[ip] - last_up[ip]) : 0)
-      td = (ip in fd ? fd[ip] : 0) + (((ip in live_dn) && (ip in last_dn)) ? (live_dn[ip] - last_dn[ip]) : 0)
-      if (tu < 0) tu = 0
-      if (td < 0) td = 0
-      printf "{\"ip\":\"%s\",\"mac\":\"%s\",\"host\":\"%s\",\"remark\":\"%s\",\"online\":%s,\"blocked\":%s,\"policy\":\"%s\",\"today_up\":%d,\"today_down\":%d,\"rate_up\":%d,\"rate_down\":%d,\"total_up\":%d,\"total_down\":%d,\"model\":\"%s\",\"pname\":\"%s\",\"pcat\":\"%s\",\"pbrand\":\"%s\",\"ppid\":\"%s\",\"dicon\":\"%s\"}", ip, M[ip], host, ru, (ip in online ? "true" : "false"), (ip in blocked ? "true" : "false"), pol[ip], tu, td, (ip in rt_up ? rt_up[ip] : 0), (ip in rt_dn ? rt_dn[ip] : 0), (ip in tt_up ? tt_up[ip] : 0), (ip in tt_dn ? tt_dn[ip] : 0), (toupper(M[ip]) in v6model ? v6model[toupper(M[ip])] : ""), (toupper(M[ip]) in v6name ? v6name[toupper(M[ip])] : ""), (toupper(M[ip]) in v6cat ? v6cat[toupper(M[ip])] : ""), (toupper(M[ip]) in v6brand ? v6brand[toupper(M[ip])] : ""), (toupper(M[ip]) in v6pid ? v6pid[toupper(M[ip])] : ""), (toupper(M[ip]) in v6model ? v6model[toupper(M[ip])] : "")
+      printf "{\"ip\":\"%s\",\"mac\":\"%s\",\"host\":\"%s\",\"remark\":\"%s\",\"online\":%s,\"blocked\":%s,\"policy\":\"%s\",\"today_up\":%d,\"today_down\":%d,\"rate_up\":%d,\"rate_down\":%d,\"total_up\":%d,\"total_down\":%d,\"model\":\"%s\",\"pname\":\"%s\",\"pcat\":\"%s\",\"pbrand\":\"%s\",\"ppid\":\"%s\",\"dicon\":\"%s\"}", ip, M[ip], host, ru, ((mac in mac_online) ? "true" : "false"), (ip in blocked ? "true" : "false"), pol[ip], sum_tu[mac], sum_td[mac], sum_ru[mac], sum_rd[mac], sum_tu_all[mac], sum_td_all[mac], (mac in v6model ? v6model[mac] : ""), (mac in v6name ? v6name[mac] : ""), (mac in v6cat ? v6cat[mac] : ""), (mac in v6brand ? v6brand[mac] : ""), (mac in v6pid ? v6pid[mac] : ""), (mac in v6model ? v6model[mac] : "")
     }
     printf "]"
   }' /tmp/dhcp.leases /proc/net/arp

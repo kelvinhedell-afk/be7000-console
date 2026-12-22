@@ -13,8 +13,16 @@ FLOW="$ACC/flow-$DAY.tsv"
 
 iptables -w 2 -n -L XQ_UP >/dev/null 2>&1 || iptables -w 2 -N XQ_UP
 iptables -w 2 -n -L XQ_DOWN >/dev/null 2>&1 || iptables -w 2 -N XQ_DOWN
-iptables -w 2 -C FORWARD -j XQ_UP >/dev/null 2>&1 || iptables -w 2 -I FORWARD 1 -j XQ_UP
-iptables -w 2 -C FORWARD -j XQ_DOWN >/dev/null 2>&1 || iptables -w 2 -I FORWARD 2 -j XQ_DOWN
+# 计数链必须在 FORWARD 最前面：Clash 的 TUN 规则（-o utun ... -j ACCEPT）会插到前面，
+# 若 XQ 只做「不存在才插入」，TUN 流量会绕过计数，设备流量严重偏低。
+# 但只有「不在最前」时才重排：删除再插入会把计数器清零，每 5 分钟清零一次会丢数据。
+TOP=$(iptables -w 2 -L FORWARD -n --line-numbers 2>/dev/null | awk 'NR==3||NR==4{print $2}' | tr '\n' ' ')
+if [ "$TOP" != "XQ_UP XQ_DOWN " ]; then
+  while iptables -w 2 -D FORWARD -j XQ_UP 2>/dev/null; do :; done
+  while iptables -w 2 -D FORWARD -j XQ_DOWN 2>/dev/null; do :; done
+  iptables -w 2 -I FORWARD 1 -j XQ_UP
+  iptables -w 2 -I FORWARD 2 -j XQ_DOWN
+fi
 
 IPS=$( (awk '{print $3}' /tmp/dhcp.leases 2>/dev/null; awk 'NR>1{print $1}' /proc/net/arp 2>/dev/null) )
 for ip in $IPS; do
@@ -55,8 +63,10 @@ if [ -s "$LAST" ] && [ -s "$CUR" ]; then
       split(l, a, "\t")
       du = a[2] - ((a[1] in lu) ? lu[a[1]] : a[2])
       dd = a[3] - ((a[1] in ld) ? ld[a[1]] : a[3])
-      if (du < 0) du = 0
-      if (dd < 0) dd = 0
+      # 计数器被重置（规则重排/重启）时 cu < 上次值：这时的增量就是 cu 本身，
+      # 直接丢弃会让整段流量凭空消失。
+      if (du < 0) du = a[2]
+      if (dd < 0) dd = a[3]
       if (du > 0 || dd > 0) printf "%s\t%s\t%s\t%d\t%d\n", d, h, a[1], du, dd
     }
   }' >> "$FLOW"
