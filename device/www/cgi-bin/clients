@@ -11,23 +11,34 @@ if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
 fi
 printf 'Content-Type: application/json\r\n'
 printf 'Cache-Control: no-store\r\n'
-printf '\r\n'
 
-tok=${HTTP_AUTHORIZATION#Bearer }
+. /data/monitor/cgi-auth.sh
+tok=$(cgi_token)
 ok=0
 if [ -n "$tok" ]; then
   c=$(curl -s -o /dev/null -m 8 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
   [ "$c" = "200" ] && ok=1
 fi
 if [ $ok -ne 1 ]; then
+  printf 'Status: 401 Unauthorized\r\n\r\n'
   printf '{"ok":false,"code":401,"msg":"unauthorized"}'
   exit 0
 fi
+printf '\r\n'
 
 BLOCKFILE=/data/monitor/blocked_clients
 REMARKFILE=/data/monitor/remarks.conf
 POLICYFILE=/data/monitor/policies.conf
 ACC=/data/monitor/acct
+umask 077
+TMPU="/tmp/cu.$$"
+TMPD="/tmp/cd.$$"
+BTMP="/tmp/bc.$$"
+RTMP="/tmp/rm.$$"
+PTMP="/tmp/po.$$"
+cleanup() { rm -f "$TMPU" "$TMPD" "$BTMP" "$RTMP" "$PTMP"; }
+trap cleanup EXIT
+trap 'cleanup; exit 1' HUP INT TERM
 touch "$BLOCKFILE" 2>/dev/null
 touch "$REMARKFILE" 2>/dev/null
 touch "$POLICYFILE" 2>/dev/null
@@ -44,30 +55,52 @@ urldec() { printf '%s' "$1" | sed -e 's/%20/ /g' -e 's/%2F/\//g' -e 's/%3A/:/g' 
 action=$(param action)
 ip=$(param ip)
 case "$ip" in *[!0-9.]*|"") ip="" ;; esac
+valid_ipv4() {
+  printf '%s\n' "$1" | awk -F. 'NF != 4 { exit 1 } { for (i = 1; i <= 4; i++) if ($i !~ /^[0-9]+$/ || length($i) > 3 || $i + 0 > 255 || (length($i) > 1 && substr($i, 1, 1) == "0")) exit 1 }'
+}
+if [ -n "$ip" ] && ! valid_ipv4 "$ip"; then
+  printf '{"ok":false,"msg":"invalid IPv4 address"}'; exit 0
+fi
+case "$action" in
+  block|unblock|remark|policy)
+    [ -n "$ip" ] || { printf '{"ok":false,"msg":"missing IPv4 address"}'; exit 0; }
+    ;;
+esac
 
 if [ "$action" = "block" ] && [ -n "$ip" ]; then
-  grep -qx "$ip" "$BLOCKFILE" 2>/dev/null || echo "$ip" >> "$BLOCKFILE"
-  iptables -C FORWARD -s "$ip" -m comment --comment xq-block -j DROP 2>/dev/null || iptables -I FORWARD 1 -s "$ip" -m comment --comment xq-block -j DROP
+  if ! iptables -C FORWARD -s "$ip" -m comment --comment xq-block -j DROP 2>/dev/null &&
+     ! iptables -I FORWARD 1 -s "$ip" -m comment --comment xq-block -j DROP 2>/dev/null; then
+    printf '{"ok":false,"msg":"iptables block failed"}'; exit 0
+  fi
+  if ! grep -qx "$ip" "$BLOCKFILE" 2>/dev/null; then
+    printf '%s\n' "$ip" >> "$BLOCKFILE" || { printf '{"ok":false,"msg":"cannot save block state"}'; exit 0; }
+  fi
   printf '{"ok":true,"ip":"%s","blocked":true}' "$ip"; exit 0
 fi
 if [ "$action" = "unblock" ] && [ -n "$ip" ]; then
-  grep -vx "$ip" "$BLOCKFILE" > /tmp/bc.tmp 2>/dev/null; cat /tmp/bc.tmp > "$BLOCKFILE" 2>/dev/null; rm -f /tmp/bc.tmp
+  if grep -vx "$ip" "$BLOCKFILE" > "$BTMP" 2>/dev/null; then
+    :
+  else
+    grep_status=$?
+    [ "$grep_status" -eq 1 ] || { printf '{"ok":false,"msg":"cannot read block state"}'; exit 0; }
+  fi
+  mv -f "$BTMP" "$BLOCKFILE" || { printf '{"ok":false,"msg":"cannot save block state"}'; exit 0; }
   while iptables -D FORWARD -s "$ip" -m comment --comment xq-block -j DROP 2>/dev/null; do :; done
   printf '{"ok":true,"ip":"%s","blocked":false}' "$ip"; exit 0
 fi
 if [ "$action" = "remark" ] && [ -n "$ip" ]; then
   name=$(urldec "$(param name)")
-  grep -v "^$ip|" "$REMARKFILE" > /tmp/rm.tmp 2>/dev/null
-  [ -n "$name" ] && echo "$ip|$name" >> /tmp/rm.tmp
-  cat /tmp/rm.tmp > "$REMARKFILE" 2>/dev/null; rm -f /tmp/rm.tmp
+  grep -v "^$ip|" "$REMARKFILE" > "$RTMP" 2>/dev/null
+  [ -n "$name" ] && printf '%s|%s\n' "$ip" "$name" >> "$RTMP"
+  mv -f "$RTMP" "$REMARKFILE" || { printf '{"ok":false,"msg":"cannot save remark"}'; exit 0; }
   printf '{"ok":true}'; exit 0
 fi
 if [ "$action" = "policy" ] && [ -n "$ip" ]; then
   start=$(urldec "$(param start)"); end=$(urldec "$(param end)")
-  grep -v "^$ip|" "$POLICYFILE" > /tmp/po.tmp 2>/dev/null
-  if [ -n "$start" ] && [ -n "$end" ]; then echo "$ip|$start|$end" >> /tmp/po.tmp; fi
-  cat /tmp/po.tmp > "$POLICYFILE" 2>/dev/null; rm -f /tmp/po.tmp
-  /data/monitor/policy.sh
+  grep -v "^$ip|" "$POLICYFILE" > "$PTMP" 2>/dev/null
+  if [ -n "$start" ] && [ -n "$end" ]; then printf '%s|%s|%s\n' "$ip" "$start" "$end" >> "$PTMP"; fi
+  mv -f "$PTMP" "$POLICYFILE" || { printf '{"ok":false,"msg":"cannot save policy"}'; exit 0; }
+  /data/monitor/policy.sh || { printf '{"ok":false,"msg":"policy apply failed"}'; exit 0; }
   printf '{"ok":true}'; exit 0
 fi
 
@@ -85,8 +118,6 @@ fi
 
 # default: clients list
 /data/monitor/rate.sh 2>/dev/null
-TMPU="/tmp/cu.$$"
-TMPD="/tmp/cd.$"
 iptables -w 2 -L XQ_UP -v -x -n 2>/dev/null | awk 'NR > 2 && $3 == "RETURN" { print $8, $2 }' > "$TMPU"
 iptables -w 2 -L XQ_DOWN -v -x -n 2>/dev/null | awk 'NR > 2 && $3 == "RETURN" { print $9, $2 }' > "$TMPD"
 awk -v bf="$BLOCKFILE" -v rf="$REMARKFILE" -v pf="$POLICYFILE" -v acc="$ACC" -v day="$(date +%Y-%m-%d)" -v lu="$TMPU" -v ld="$TMPD" '

@@ -1,15 +1,28 @@
 #!/bin/sh
-printf 'Content-Type: application/json\r\n'
 printf 'Access-Control-Allow-Origin: *\r\n'
 printf 'Access-Control-Allow-Methods: GET, OPTIONS\r\n'
 printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
 printf 'Access-Control-Max-Age: 600\r\n'
 if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+	printf 'Content-Type: text/plain\r\n'
+	printf 'Content-Length: 0\r\n'
   printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+. /data/monitor/cgi-auth.sh
+tok=$(cgi_token)
+if ! cgi_auth_valid "$tok"; then
+  printf 'Status: 401 Unauthorized\r\n'
+  printf '\r\n'
+  printf '{"ok":false,"code":401,"msg":"unauthorized"}'
   exit 0
 fi
 printf 'Cache-Control: no-store\r\n'
 printf '\r\n'
+if [ -x /data/monitor/bin/be7000-metrics ]; then
+  exec /data/monitor/bin/be7000-metrics
+fi
 awk '
 BEGIN { nc = 0; zt = 0 }
 FILENAME == "/proc/stat" {

@@ -1,10 +1,17 @@
 #!/bin/sh
-printf 'Content-Type: application/json\r\n'
 printf 'Access-Control-Allow-Origin: *\r\n'
 printf 'Access-Control-Allow-Methods: GET, OPTIONS\r\n'
 printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
 printf 'Access-Control-Max-Age: 600\r\n'
-if [ "$REQUEST_METHOD" = "OPTIONS" ]; then printf '\r\n'; exit 0; fi
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then printf 'Content-Type: text/plain\r\nContent-Length: 0\r\n\r\n'; exit 0; fi
+printf 'Content-Type: application/json\r\n'
+. /data/monitor/cgi-auth.sh
+tok=$(cgi_token)
+if ! cgi_auth_valid "$tok"; then
+  printf 'Status: 401 Unauthorized\r\n\r\n'
+  printf '{"ok":false,"code":401,"msg":"unauthorized"}'
+  exit 0
+fi
 printf 'Cache-Control: no-store\r\n'
 printf '\r\n'
 D=/data/monitor
@@ -15,11 +22,14 @@ normalize() {
   echo "$1" | awk '{for(i=1;i<=24;i++) printf "%s%s", (i>1?" ":""), ($i==""?0:$i); print ""}'
 }
 now=$(date +%F)
-set -- $(awk '$1=="eth3:"{gsub(/:/,"",$1);print $2,$10}' /proc/net/dev)
+IFACE=$(ip route show default 2>/dev/null | awk '{print $5; exit}')
+[ -z "$IFACE" ] && IFACE=eth3
+set -- $(awk -v dev="$IFACE:" '$1==dev{gsub(/:/,"",$1);print $2,$10}' /proc/net/dev)
 crx=$1; ctx=$2
-sday=""; brx=""; btx=""; arx=0; atx=0
-[ -f "$S" ] && read sday brx btx arx atx lrx ltx < "$S"
-if [ "$sday" = "$now" ] && [ -n "$brx" ] && [ "$crx" -ge "$brx" ] && [ "$ctx" -ge "$btx" ]; then
+sday=""; brx=""; btx=""; arx=0; atx=0; siface=""
+[ -f "$S" ] && read sday brx btx arx atx lrx ltx siface < "$S"
+[ -z "$siface" ] && siface=$IFACE
+if [ "$sday" = "$now" ] && [ "$siface" = "$IFACE" ] && [ -n "$brx" ] && [ -n "$crx" ] && [ -n "$ctx" ] && [ "$crx" -ge "$brx" ] && [ "$ctx" -ge "$btx" ]; then
   trx=$((arx + crx - brx)); ttx=$((atx + ctx - btx))
 else
   trx=0; ttx=0

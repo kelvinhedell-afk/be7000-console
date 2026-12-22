@@ -1,10 +1,17 @@
 #!/bin/sh
-printf 'Content-Type: application/json\r\n'
 printf 'Access-Control-Allow-Origin: *\r\n'
 printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
 printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
 printf 'Access-Control-Max-Age: 600\r\n'
-if [ "$REQUEST_METHOD" = "OPTIONS" ]; then printf '\r\n'; exit 0; fi
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then printf 'Content-Type: text/plain\r\nContent-Length: 0\r\n\r\n'; exit 0; fi
+printf 'Content-Type: application/json\r\n'
+. /data/monitor/cgi-auth.sh
+tok=$(cgi_token)
+if ! cgi_auth_valid "$tok"; then
+  printf 'Status: 401 Unauthorized\r\n\r\n'
+  printf '{"ok":false,"code":401,"msg":"unauthorized"}'
+  exit 0
+fi
 printf 'Cache-Control: no-store\r\n'
 printf '\r\n'
 F=/data/monitor/remarks.tsv
@@ -27,13 +34,23 @@ urldec() {
 }
 emit() {
   printf '{"remarks":{'
-  awk -F'\t' 'NF>=2 && $2 != "" { printf "%s\"%s\":\"%s\"", (n++ ? "," : ""), $1, $2 }' "$F"
+  awk -F'\t' '
+    function json(s, out, i, c) {
+      gsub(/[[:cntrl:]]/, " ", s)
+      out = "\""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "\\") out = out "\\\\"
+        else if (c == "\"") out = out "\\\""
+        else out = out c
+      }
+      return out "\""
+    }
+    NF >= 2 && $2 != "" { printf "%s%s:%s", (n++ ? "," : ""), json($1), json($2) }
+  ' "$F"
   printf '}}'
 }
 if [ "$REQUEST_METHOD" = "POST" ]; then
-  tok=${HTTP_AUTHORIZATION#Bearer }
-  c=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
-  [ "$c" != "200" ] && { printf '{"ok":false,"code":401}'; exit 0; }
   qs="$QUERY_STRING"
   if [ -z "$qs" ]; then
     len=${CONTENT_LENGTH:-0}
@@ -48,6 +65,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
   [ -z "$mac" ] && { printf '{"ok":false,"msg":"mac required"}'; exit 0; }
   name=""
   [ -n "$nb64" ] && name=$(printf '%s' "$nb64" | base64 -d 2>/dev/null)
+  umask 077
   TMP=/tmp/remarks.$$
   awk -F'\t' -v m="$mac" '$1 != m' "$F" > "$TMP"
   [ -n "$name" ] && printf '%s\t%s\n' "$mac" "$name" >> "$TMP"

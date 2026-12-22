@@ -11,9 +11,9 @@ if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
 fi
 printf 'Content-Type: application/json\r\n'
 printf 'Cache-Control: no-store\r\n'
-printf '\r\n'
 
-tok=${HTTP_AUTHORIZATION#Bearer }
+. /data/monitor/cgi-auth.sh
+tok=$(cgi_token)
 if [ -z "$tok" ]; then tok=$(printf "%s" "&$QUERY_STRING&" | sed -n 's/.*&k=\([^&]*\).*/\1/p'); fi
 AUTH=/tmp/xq_live.auth
 now=$(date +%s)
@@ -30,9 +30,11 @@ if [ $ok -ne 1 ]; then
   fi
 fi
 if [ $ok -ne 1 ]; then
+  printf 'Status: 401 Unauthorized\r\n\r\n'
   printf '{"ok":false,"code":401,"msg":"unauthorized"}'
   exit 0
 fi
+printf '\r\n'
 
 WIN=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*win=\([0-9]*\).*/\1/p')
 [ -z "$WIN" ] && WIN=600

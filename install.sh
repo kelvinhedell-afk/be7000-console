@@ -150,8 +150,24 @@ note "路由器地址：$ROUTER_IP   局域网网段：$LAN.0/24"
 # 3. 管理员密码
 # ---------------------------------------------------------------------------
 [ -z "$ADMIN_PASS" ] && ADMIN_PASS="admin"
-ADMIN_PASS_UE=$(printf '%s' "$ADMIN_PASS" | sed 's/@/%40/g')
-note "面板管理员：admin / ${ADMIN_PASS}"
+if printf '%s' "$ADMIN_PASS" | grep -q '[[:cntrl:]]'; then
+	die "管理员密码不能包含控制字符"
+fi
+urlencode() {
+	printf '%s' "$1" | od -An -tu1 | awk '{
+		for (i = 1; i <= NF; i++) {
+			n = $i + 0
+			if ((n >= 48 && n <= 57) || (n >= 65 && n <= 90) || (n >= 97 && n <= 122) || n == 45 || n == 46 || n == 95 || n == 126) printf "%c", n
+			else printf "%%%02X", n
+		}
+	}'
+}
+sed_escape() { printf '%s' "$1" | sed 's/[\\&|]/\\&/g'; }
+ADMIN_PASS_UE=$(urlencode "$ADMIN_PASS")
+ADMIN_PASS_SED=$(sed_escape "$ADMIN_PASS")
+USB_SED=$(sed_escape "$USB")
+LAN_SED=$(sed_escape "$LAN")
+note "面板管理员：admin（密码已设置，安装输出不显示）"
 
 # ---------------------------------------------------------------------------
 # 4. 确认
@@ -205,10 +221,12 @@ subst() {
 		return 0
 	fi
 	sed -i \
-		-e "s|@USB@|$USB|g" \
-		-e "s|@LAN@|$LAN|g" \
+		-e "s|@@USB@@|@@__USB_MARK__@@|g" \
+		-e "s|@USB@|$USB_SED|g" \
+		-e "s|@LAN@|$LAN_SED|g" \
 		-e "s|@ADMIN_PASS_URLENC@|$ADMIN_PASS_UE|g" \
-		-e "s|@ADMIN_PASS@|$ADMIN_PASS|g" \
+		-e "s|@ADMIN_PASS@|$ADMIN_PASS_SED|g" \
+		-e "s|@@__USB_MARK__@@|@@USB@@|g" \
 		"$f"
 }
 if [ "$DRY" = 0 ]; then
@@ -222,6 +240,9 @@ if [ "$DRY" = 0 ]; then
 fi
 run "chmod 755 '$MONITOR'/*.sh '$MONITOR'/www/cgi-bin/* 2>/dev/null"
 run "chmod 644 '$MONITOR'/*.js '$MONITOR'/www/*.html '$MONITOR'/www/*.json 2>/dev/null"
+if [ -f "$MONITOR/bin/be7000-metrics" ]; then
+	run "chmod 755 '$MONITOR/bin/be7000-metrics'"
+fi
 
 # ---------------------------------------------------------------------------
 # 7. 生成配置
@@ -432,7 +453,7 @@ if [ "$SANDBOX" = 1 ]; then
 elif [ "$ok" = 1 ]; then
 	say " 安装完成 ✓"
 	say " 打开浏览器：http://$ROUTER_IP:9001"
-	say " 登录：admin / $ADMIN_PASS（请立刻修改）"
+	say " 登录：admin / 已设置的密码（请立刻修改；密码未回显）"
 else
 	say " 安装基本完成，但自检未全部通过"
 	say " 请看上面的告警，参考 docs/TROUBLESHOOTING.md"

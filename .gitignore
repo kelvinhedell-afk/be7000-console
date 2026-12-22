@@ -3,6 +3,8 @@ node_modules/
 webui/node_modules/
 webui/dist/
 .pnpm-store/
+.build/
+device/root/bin/be7000-metrics
 *.log
 
 # 运行时状态（不进仓库）

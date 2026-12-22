@@ -1,10 +1,17 @@
 #!/bin/sh
-printf 'Content-Type: application/json\r\n'
 printf 'Access-Control-Allow-Origin: *\r\n'
 printf 'Access-Control-Allow-Methods: GET, OPTIONS\r\n'
 printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
 printf 'Access-Control-Max-Age: 600\r\n'
-if [ "$REQUEST_METHOD" = "OPTIONS" ]; then printf '\r\n'; exit 0; fi
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then printf 'Content-Type: text/plain\r\nContent-Length: 0\r\n\r\n'; exit 0; fi
+printf 'Content-Type: application/json\r\n'
+. /data/monitor/cgi-auth.sh
+tok=$(cgi_token)
+if ! cgi_auth_valid "$tok"; then
+  printf 'Status: 401 Unauthorized\r\n\r\n'
+  printf '{"ok":false,"code":401,"msg":"unauthorized"}'
+  exit 0
+fi
 printf 'Cache-Control: no-store\r\n'
 printf '\r\n'
 if [ -s /data/monitor/devnames.json ]; then

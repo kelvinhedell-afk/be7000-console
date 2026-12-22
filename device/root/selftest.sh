@@ -46,7 +46,9 @@ if [ -z "$TOK" ] && [ -f "$DATA/.selftest_auth" ]; then
     TOK=$(curl -s -m 10 -H 'Content-Type: application/json' \
       -d "{\"username\":\"${cred%%:*}\",\"password\":\"${cred#*:}\"}" \
       "$API/api/system/login" 2>/dev/null | sed -n 's/.*"Data":"\([^"]*\)".*/\1/p')
-    [ -n "$TOK" ] && printf '%s\t%s\n' "$(date +%s)" "$TOK" > /tmp/xq_live.auth
+    if [ -n "$TOK" ]; then
+      (umask 077; printf '%s\t%s\n' "$(date +%s)" "$TOK" > /tmp/xq_live.auth.$$ && mv -f /tmp/xq_live.auth.$$ /tmp/xq_live.auth)
+    fi
   fi
 fi
 

@@ -4,21 +4,30 @@ import { CGI_BASE, withToken } from './cgi'
 const HOST = location.hostname
 const API = CGI_BASE + '/links'
 
+async function requestLinkApi(url) {
+  const response = await fetch(withToken(url))
+  const text = await response.text()
+  let data
+  try { data = text ? JSON.parse(text) : null } catch { throw new Error('链接接口返回了无效数据') }
+  if (!response.ok) throw new Error('HTTP ' + response.status)
+  if (data && data.ok === false) throw new Error(data.msg || '链接操作失败')
+  return data
+}
+
 export async function fetchLinks() {
   try {
-    const r = await fetch(withToken(API + '?action=get'))
-    const d = await r.json()
+    const d = await requestLinkApi(API + '?action=get')
     return (d && d.links) || {}
   } catch (e) { return {} }
 }
 
 export async function saveLink(key, url) {
   const b = btoa(unescape(encodeURIComponent(url)))
-  await fetch(withToken(API + '?action=set&key=' + encodeURIComponent(key) + '&url_b64=' + encodeURIComponent(b)))
+  await requestLinkApi(API + '?action=set&key=' + encodeURIComponent(key) + '&url_b64=' + encodeURIComponent(b))
 }
 
 export async function deleteLink(key) {
-  await fetch(withToken(API + '?action=del&key=' + encodeURIComponent(key)))
+  await requestLinkApi(API + '?action=del&key=' + encodeURIComponent(key))
 }
 
 // 已发布端口 → 链接

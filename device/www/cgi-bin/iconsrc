@@ -11,8 +11,8 @@ if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
 fi
 printf 'Content-Type: application/json\r\n'
 printf 'Cache-Control: no-store\r\n'
-printf '\r\n'
-tok=${HTTP_AUTHORIZATION#Bearer }
+. /data/monitor/cgi-auth.sh
+tok=$(cgi_token)
 AUTH=/tmp/xq_live.auth
 now=$(date +%s)
 ok=0
@@ -24,7 +24,8 @@ if [ $ok -ne 1 ] && [ -n "$tok" ]; then
   c=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
   if [ "$c" = "200" ]; then ok=1; printf '%s\t%s\n' "$now" "$tok" > "$AUTH"; fi
 fi
-if [ $ok -ne 1 ]; then printf '{"ok":false,"code":401}'; exit 0; fi
+if [ $ok -ne 1 ]; then printf 'Status: 401 Unauthorized\r\n\r\n'; printf '{"ok":false,"code":401}'; exit 0; fi
+printf '\r\n'
 SRC=/data/monitor/icons_src.tsv
 touch "$SRC" 2>/dev/null
 printf '{"ok":true,"src":{'

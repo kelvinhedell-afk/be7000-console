@@ -20,7 +20,8 @@ act0=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^action=\([^&]*\).*
 
 # ---------- 鉴权（与 /cgi-bin/selftest 同一套；下载链接可用 ?tk=<token>）
 ----------
-tok=${HTTP_AUTHORIZATION#Bearer }
+. /data/monitor/cgi-auth.sh
+tok=$(cgi_token)
 if [ -z "$tok" ]; then
   tok=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^tk=\([^&]*\).*/\1/p' | head -1)
 fi

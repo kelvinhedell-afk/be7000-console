@@ -6,7 +6,7 @@
 
 ```
 10 个功能模块 · 54 项每日自检 · 15 条定时任务 · 178 MB 整机备份
-22 个 shell 脚本(2555 行) · 27 个 CGI(2444 行) · 17 个 Vue 文件(3839 行)
+23 个 shell 脚本(2833 行) · 28 个 CGI(2942 行) · 13 个 Vue 文件(4148 行)
 零 Python · 零 Node(设备侧) · 单文件 CGI · 只依赖 BusyBox sh + lua + curl
 ```
 
@@ -205,7 +205,7 @@ ShellCrash dns log ─────┘                     └→ hist-YYYY-MM-DD
 | 层 | 检查什么 |
 | --- | --- |
 | 通道 | uhttpd / ttyd / Docker API 端口是否在听 |
-| 契约 | 27 个 CGI 是否返回约定结构（不是「有响应」而是「有正确的 key」） |
+| 契约 | 28 个 CGI 是否返回约定结构（不是「有响应」而是「有正确的 key」） |
 | 存储 | `/data` 剩余、`/mnt/usb-*` 挂载、软链指向、备份是否新鲜 |
 | 容器 | 容器数、镜像数、`docker inspect` 可解析 |
 | 备份 | 最近一套的 md5 / 成员数 / 校验状态、NAS 同步是否 ok |
@@ -229,7 +229,7 @@ ShellCrash dns log ─────┘                     └→ hist-YYYY-MM-DD
 
 | 组 | 内容 | 日备大小 |
 | --- | --- | --- |
-| `p-monitor` | 面板前端、27 个 CGI、22 个脚本 | ~3 MB |
+| `p-monitor` | 面板前端、28 个 CGI、23 个脚本 | ~3 MB |
 | `p-etcext` | `/data/etc/config`、SSH 持久化、crontab、mi_docker 配置 | ~1 MB |
 | `p-shellcrash` | ShellCrash 全部配置与规则 | ~6.8 MB |
 | `p-userdata` | 应用库、备注、图标索引 | ~2.3 MB |
@@ -339,7 +339,7 @@ ShellCrash dns log ─────┘                     └→ hist-YYYY-MM-DD
 
 **当时为什么自研**
 
-SimpleDocker 原界面是 Vue2 + Ant Design，中文缺、体积大、没有任何监控页；而这台机器只有 1 GB 内存，容器里跑一个重前端是浪费。自己写 17 个文件 3839 行，换来一个 236 KB、能塞进容器、能上手机的界面。
+SimpleDocker 原界面是 Vue2 + Ant Design，中文缺、体积大、没有任何监控页；而这台机器只有 1 GB 内存，容器里跑一个重前端是浪费。自己写 13 个文件 4148 行，换来一个 236 KB、能塞进容器、能上手机的界面。
 
 ---
 
@@ -585,7 +585,7 @@ be7000-console/
 ├── uninstall.sh              # 卸载（保留 /data 里的用户数据）
 ├── VERSION
 ├── device/                   # 要部署到路由器的东西
-│   ├── root/                 #   → /data/monitor/   22 个 shell 脚本 + 10 个注入 JS + 数据模板
+│   ├── root/                 #   → /data/monitor/   23 个 shell 脚本 + 10 个注入 JS + 数据模板
 │   ├── www/                  #   → /data/monitor/www/
 │   │   └── cgi-bin/          #       27 个单文件 CGI
 │   ├── v2/                   #   → /data/monitor/v2/  前端构建产物（塞进容器）

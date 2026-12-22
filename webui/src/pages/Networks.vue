@@ -4,7 +4,11 @@ import { api } from '../api'
 const list = ref([])
 const error = ref('')
 async function load() {
-  try { const d = await api.networks(); list.value = (d && d.Data) || [] } catch (e) { error.value = e.message }
+  try {
+    const d = await api.networks()
+    list.value = Array.isArray(d) ? d : (Array.isArray(d && d.Data) ? d.Data : [])
+    error.value = ''
+  } catch (e) { error.value = e.message }
 }
 onMounted(load)
 </script>

@@ -57,14 +57,17 @@ async function runNow() {
   try {
     const d = await cgiJson('/selftest?action=run', { method: 'POST' })
     if (d && d.started === false) { error.value = d.msg || '自检正在运行'; return }
+    let completed = false
     for (let i = 0; i < 40; i++) {
       await new Promise(x => setTimeout(x, 1500))
       const s = await call('/selftest?action=status')
       if (s && s.running === false) {
         latest.value = s.latest && s.latest.day ? s.latest : latest.value
+        completed = true
         break
       }
     }
+    if (!completed) error.value = '自检仍在运行；稍后刷新结果'
     await Promise.all([loadLatest(), loadRuns(), loadLogs(), loadSuggest()])
   } catch (e) {
     error.value = '触发自检失败：' + e.message

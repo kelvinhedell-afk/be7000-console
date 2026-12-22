@@ -11,25 +11,27 @@ if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
 fi
 printf 'Content-Type: application/json\r\n'
 printf 'Cache-Control: no-store\r\n'
-printf '\r\n'
 
 p=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*p=\([^&]*\).*/\1/p' \
   | sed -e 's/%2F/\//g' -e 's/%3F/?/g' -e 's/%3D/=/g' -e 's/%26/\&/g' -e 's/%20/ /g')
 case "$p" in
   /control/*) ;;
-  *) printf '{"error":"bad path"}'; exit 0 ;;
+  *) printf 'Status: 400 Bad Request\r\n\r\n'; printf '{"error":"bad path"}'; exit 0 ;;
 esac
 
-tok=${HTTP_AUTHORIZATION#Bearer }
+. /data/monitor/cgi-auth.sh
+tok=$(cgi_token)
 ok=0
 if [ -n "$tok" ]; then
   c=$(curl -s -o /dev/null -m 8 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
   [ "$c" = "200" ] && ok=1
 fi
 if [ $ok -ne 1 ]; then
+  printf 'Status: 401 Unauthorized\r\n\r\n'
   printf '{"error":"unauthorized"}'
   exit 0
 fi
+printf '\r\n'
 AUTH="Basic $(cat /data/monitor/agh.auth 2>/dev/null)"
 
 if [ "$REQUEST_METHOD" = "POST" ]; then

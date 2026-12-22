@@ -5,18 +5,28 @@ S="$ACC/sample.tsv"
 R="$ACC/rate.tsv"
 NOW=$(date +%s)
 BASE="$ACC/base-$(date +%Y-%m-%d).tsv"
-iptables -w 2 -L XQ_UP -v -x -n 2>/dev/null | awk 'NR > 2 && $3 == "RETURN" { u[$8] += $2 } END { for (ip in u) printf "%s\t%d\n", ip, u[ip] }' > "$ACC/.u"
-iptables -w 2 -L XQ_DOWN -v -x -n 2>/dev/null | awk 'NR > 2 && $3 == "RETURN" { d[$9] += $2 } END { for (ip in d) printf "%s\t%d\n", ip, d[ip] }' > "$ACC/.d"
+LOCK=/tmp/rate.lock
+if ! mkdir "$LOCK" 2>/dev/null; then exit 0; fi
+U="/tmp/rate.$$.u"
+D="/tmp/rate.$$.d"
+SN="$ACC/sample.$$"
+RT="$ACC/rate.$$"
+cleanup() { rm -f "$U" "$D" "$SN" "$RT" "$BASE.tmp.$$"; rmdir "$LOCK" 2>/dev/null; }
+trap cleanup EXIT
+iptables -w 2 -L XQ_UP -v -x -n 2>/dev/null | awk 'NR > 2 && $3 == "RETURN" { u[$8] += $2 } END { for (ip in u) printf "%s\t%d\n", ip, u[ip] }' > "$U"
+iptables -w 2 -L XQ_DOWN -v -x -n 2>/dev/null | awk 'NR > 2 && $3 == "RETURN" { d[$9] += $2 } END { for (ip in d) printf "%s\t%d\n", ip, d[ip] }' > "$D"
 if [ ! -s "$BASE" ]; then
-  awk -v uf="$ACC/.u" -v df="$ACC/.d" 'BEGIN {
+  awk -v uf="$U" -v df="$D" 'BEGIN {
     while ((getline l < uf) > 0) { split(l, a, "\t"); u[a[1]] = a[2] }
     while ((getline l < df) > 0) { split(l, a, "\t"); d[a[1]] = a[2] }
     for (ip in u) printf "%s\t%d\t%d\n", ip, u[ip], (ip in d ? d[ip] : 0)
     for (ip in d) if (!(ip in u)) printf "%s\t0\t%d\n", ip, d[ip]
-  }' > "$BASE"
+  }' > "$BASE.tmp.$$" && mv -f "$BASE.tmp.$$" "$BASE"
 fi
 touch "$S"
-awk -v now="$NOW" -v sfile="$S" -v rfile="$R" -v nsf="$S.new" -v bfile="$BASE" '
+: > "$SN"
+: > "$RT"
+awk -v now="$NOW" -v sfile="$S" -v rfile="$RT" -v nsf="$SN" -v bfile="$BASE" '
 BEGIN {
   while ((getline l < sfile) > 0) { split(l, a, "\t"); if (a[1] ~ /^[0-9]+$/) { ots = a[1]; ou[a[2]] = a[3]; od[a[2]] = a[4] } }
   while ((getline l < bfile) > 0) { split(l, a, "\t"); bu[a[1]] = a[2]; bd[a[1]] = a[3] }
@@ -42,7 +52,9 @@ END {
     printf "%s\t%d\t%d\t%d\t%d\n", ip, ru, rd, tu, td > rfile
     printf "%d\t%s\t%d\t%d\n", now, ip, cu, cd > nsf
   }
-}' "$ACC/.u" "$ACC/.d"
-mv -f "$S.new" "$S" 2>/dev/null
-rm -f "$ACC/.u" "$ACC/.d" "$ACC/totals.tsv"
+}' "$U" "$D" && {
+  mv -f "$SN" "$S" 2>/dev/null
+  mv -f "$RT" "$R" 2>/dev/null
+}
+rm -f "$ACC/totals.tsv"
 exit 0

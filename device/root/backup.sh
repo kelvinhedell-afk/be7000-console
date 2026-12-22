@@ -122,18 +122,17 @@ build_docker_meta() {
       rst=$("$DKR" inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$c" 2>/dev/null)
       binds=$("$DKR" inspect -f '{{range .HostConfig.Binds}}{{.}} {{end}}' "$c" 2>/dev/null | sed "s#$USB#@@USB@@#g")
       ports=$("$DKR" inspect -f '{{range $p, $v := .HostConfig.PortBindings}}{{range $v}}{{.HostPort}}:$p {{end}}{{end}}' "$c" 2>/dev/null)
-      envs=$("$DKR" inspect -f '{{range .Config.Env}}{{.}} {{end}}' "$c" 2>/dev/null)
+      envs=$("$DKR" inspect -f '{{range .Config.Env}}{{.}}{{"\n"}}{{end}}' "$c" 2>/dev/null)
       {
         printf '#!/bin/sh\n'
         printf 'DOCKER=${DOCKER:-%s}\n' "$DKR"
         printf 'USB=${USB:-%s}\n' "$USB"
-        printf 'set -x\n'
         printf '"$DOCKER" rm -f %s >/dev/null 2>&1\n' "'$c'"
         printf '"$DOCKER" run -d --name %s' "'$c'"
         [ -n "$rst" ] && [ "$rst" != "no" ] && printf ' --restart %s' "$rst"
         for b in $binds; do printf ' -v %s' "$b"; done
         for p in $ports; do printf ' -p %s' "$p"; done
-        for e in $envs; do printf ' -e %s' "$e"; done
+        printf '%s\n' "$envs" | while IFS= read -r e; do [ -n "$e" ] && printf ' -e "%s"' "$(printf '%s' "$e" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g; s/`/\\`/g')"; done
         printf ' %s\n' "$img"
       } > "$stage/docker/run-$c.sh"
       chmod +x "$stage/docker/run-$c.sh"

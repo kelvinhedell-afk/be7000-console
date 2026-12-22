@@ -17,14 +17,17 @@ hour=$((hour + 1))
 set -- $(awk -v dev="$IFACE:" '$1==dev{gsub(/:/,"",$1);print $2,$10}' /proc/net/dev)
 rx=$1; tx=$2
 [ -z "$rx" ] && exit 0
-[ -f "$S" ] && read sday brx btx arx atx lrx ltx < "$S"
+[ -f "$S" ] && read sday brx btx arx atx lrx ltx siface < "$S"
 if [ -z "$sday" ]; then sday=$day; brx=$rx; btx=$tx; arx=0; atx=0; fi
 if [ "$sday" != "$day" ]; then
   if [ -n "$lrx" ]; then echo "$sday $((arx+lrx-brx)) $((atx+ltx-btx))" >> "$L"; fi
   if [ -f "$L" ]; then tail -n 30 "$L" > "$L.tmp" && mv "$L.tmp" "$L"; fi
   sday=$day; brx=$rx; btx=$tx; arx=0; atx=0; lrx=""; ltx=""
+elif [ -n "$siface" ] && [ "$siface" != "$IFACE" ]; then
+  if [ -n "$lrx" ]; then arx=$((arx + lrx - brx)); atx=$((atx + ltx - btx)); fi
+  sday=$day; brx=$rx; btx=$tx; lrx=""; ltx=""
 elif [ -n "$lrx" ] && { [ "$rx" -lt "$lrx" ] || [ "$tx" -lt "$ltx" ]; }; then
-  arx=0; atx=0; brx=$rx; btx=$tx
+  arx=$((arx + lrx - brx)); atx=$((atx + ltx - btx)); brx=$rx; btx=$tx
 fi
 hrx=""; htx=""
 if [ -f "$H" ]; then
@@ -42,5 +45,5 @@ if [ -n "$lrx" ]; then
   hrx=$(echo $hrx | awk -v h=$hour -v d=$drx '{for(i=1;i<=NF;i++) if(i==h) $i=$i+d; print}')
   htx=$(echo $htx | awk -v h=$hour -v d=$dtx '{for(i=1;i<=NF;i++) if(i==h) $i=$i+d; print}')
 fi
-echo "$sday $brx $btx $arx $atx $rx $tx" > "$S"
+echo "$sday $brx $btx $arx $atx $rx $tx $IFACE" > "$S"
 printf '%s\n%s\n%s\n' "$day" "$hrx" "$htx" > "$H"

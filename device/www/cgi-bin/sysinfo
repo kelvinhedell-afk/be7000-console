@@ -10,17 +10,19 @@ if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
 fi
 printf 'Content-Type: application/json\r\n'
 printf 'Cache-Control: no-store\r\n'
-printf '\r\n'
-tok=${HTTP_AUTHORIZATION#Bearer }
+. /data/monitor/cgi-auth.sh
+tok=$(cgi_token)
 ok=0
 if [ -n "$tok" ]; then
   c=$(curl -s -o /dev/null -m 8 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
   [ "$c" = "200" ] && ok=1
 fi
 if [ $ok -ne 1 ]; then
+  printf 'Status: 401 Unauthorized\r\n\r\n'
   printf '{"error":"unauthorized"}'
   exit 0
 fi
+printf '\r\n'
 
 HOST=$(hostname 2>/dev/null)
 [ -z "$HOST" ] && HOST=$(cat /proc/sys/kernel/hostname 2>/dev/null)

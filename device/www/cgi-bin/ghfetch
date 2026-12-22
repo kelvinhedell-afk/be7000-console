@@ -8,19 +8,29 @@ if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
   printf '\r\n'
   exit 0
 fi
-
 U=$(printf '%s' "$QUERY_STRING" | sed -n 's/^u=//p')
 case "$U" in
   http://*|https://*) ;;
   *) printf 'Content-Type: text/plain\r\n\r\n'; printf 'bad url'; exit 0 ;;
 esac
 case "$U" in
-  *github.com*|*githubusercontent.com*|*github.io*) ;;
+  https://*) AUTHORITY=${U#https://} ;;
+  http://*) AUTHORITY=${U#http://} ;;
+esac
+HOST=${AUTHORITY%%/*}
+case "$HOST" in
+  ""|*[!A-Za-z0-9.-]*) printf 'Content-Type: text/plain\r\n\r\n'; printf 'only github urls'; exit 0 ;;
+esac
+case "$HOST" in
+  github.com|*.github.com|githubusercontent.com|*.githubusercontent.com|*.github.io) ;;
   *) printf 'Content-Type: text/plain\r\n\r\n'; printf 'only github urls'; exit 0 ;;
 esac
 
 F=/data/monitor/ghmirrors.tsv
-LIST=/tmp/ghm.list
+LIST="/tmp/ghm.list.$$"
+BODY="/tmp/ghf.body.$$"
+cleanup() { rm -f "$LIST" "$BODY"; }
+trap cleanup EXIT
 if [ -s "$F" ]; then
   awk -F'\t' '$3 != "99999" && $3 != "" { print $1 }' "$F" > "$LIST"
 else
@@ -44,7 +54,6 @@ while read -r m; do
 done < "$LIST"
 
 # 2) HEAD 都不可用时，退化为缓冲下载（限制 20MB，避免占满内存）
-BODY=/tmp/ghf.body
 while read -r m; do
   [ -z "$m" ] && continue
   code=$(curl -sL -m 300 --max-filesize 20971520 -o "$BODY" -w '%{http_code}' "$m/$U" 2>/dev/null)

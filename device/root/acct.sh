@@ -30,7 +30,7 @@ for ip in $(iptables -S XQ_UP 2>/dev/null | sed -n 's/.*-s \([0-9.]*\)\/32.*/\1/
   while iptables -w 2 -D XQ_DOWN -d "$ip/32" -j RETURN 2>/dev/null; do :; done
 done
 
-TMPU="/tmp/xq_up.$"
+TMPU="/tmp/xq_up.$$"
 TMPD="/tmp/xq_dn.$$"
 iptables -w 2 -L XQ_UP -v -x -n 2>/dev/null > "$TMPU"
 iptables -w 2 -L XQ_DOWN -v -x -n 2>/dev/null > "$TMPD"

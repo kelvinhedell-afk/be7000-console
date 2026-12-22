@@ -11,9 +11,9 @@ if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
 fi
 printf 'Content-Type: application/json\r\n'
 printf 'Cache-Control: no-store\r\n'
-printf '\r\n'
 
-tok=${HTTP_AUTHORIZATION#Bearer }
+. /data/monitor/cgi-auth.sh
+tok=$(cgi_token)
 AUTH=/tmp/xq_live.auth
 now=$(date +%s)
 ok=0
@@ -29,9 +29,11 @@ if [ $ok -ne 1 ]; then
   fi
 fi
 if [ $ok -ne 1 ]; then
+  printf 'Status: 401 Unauthorized\r\n\r\n'
   printf '{"ok":false,"code":401}'
   exit 0
 fi
+printf '\r\n'
 
 APPS=/data/monitor/apps.tsv
 CUSTOM=/data/monitor/custom-apps.tsv

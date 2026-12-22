@@ -10,11 +10,23 @@ export function setToken(t) {
 }
 
 async function request(path, opts = {}) {
+  const { timeoutMs = 30000, ...fetchOpts } = opts
   const headers = { ...(opts.headers || {}) }
   if (state.token) headers['Authorization'] = state.token
   if (opts.body) headers['Content-Type'] = 'application/json'
-  const res = await fetch(BASE + path, { ...opts, headers })
-  const text = await res.text()
+  const controller = new AbortController()
+  let timedOut = false
+  const timer = timeoutMs > 0 ? setTimeout(() => { timedOut = true; controller.abort() }, timeoutMs) : null
+  let res, text
+  try {
+    res = await fetch(BASE + path, { ...fetchOpts, headers, signal: controller.signal })
+    text = await res.text()
+  } catch (e) {
+    if (timedOut) throw new Error('请求超时')
+    throw e
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
   let data = null
   try { data = text ? JSON.parse(text) : null } catch (e) { data = text }
   if (res.status === 403 || res.status === 401) {
@@ -37,7 +49,13 @@ async function request(path, opts = {}) {
 export const api = {
   login: (username, password) => request('/system/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
   logout: () => request('/system/logout', { method: 'POST' }).catch(() => null),
-  systemInfo: () => request('/system/info'),
+  systemInfo: () => {
+    if (!systemInfoInFlight) {
+      systemInfoInFlight = request('/system/info', { timeoutMs: 12000 })
+        .finally(() => { systemInfoInFlight = null })
+    }
+    return systemInfoInFlight
+  },
   containers: () => request('/container'),
   container: (id) => request('/container/' + id),
   containerTop: (id) => request('/container/' + id + '/top'),
@@ -53,3 +71,5 @@ export const api = {
   removeVolume: (name, force) => request('/volume/' + name + '/delete/' + (force ? 'true' : 'false')),
   networks: () => request('/network')
 }
+
+let systemInfoInFlight = null

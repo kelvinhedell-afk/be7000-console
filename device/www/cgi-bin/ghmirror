@@ -11,10 +11,9 @@ if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
 fi
 printf 'Content-Type: application/json\r\n'
 printf 'Cache-Control: no-store\r\n'
-printf '\r\n'
 
-tok="$HTTP_AUTHORIZATION"
-tok=$(printf '%s' "$tok" | sed 's/^Bearer //')
+. /data/monitor/cgi-auth.sh
+tok=$(cgi_token)
 AUTH=/tmp/xq_live.auth
 now=$(date +%s)
 ok=0
@@ -29,13 +28,27 @@ if [ $ok -ne 1 ]; then
     if [ "$c" = "200" ]; then ok=1; printf '%s\t%s\n' "$now" "$tok" > "$AUTH"; fi
   fi
 fi
-if [ $ok -ne 1 ]; then printf '{"ok":false,"code":401}'; exit 0; fi
+if [ $ok -ne 1 ]; then printf 'Status: 401 Unauthorized\r\n\r\n'; printf '{"ok":false,"code":401}'; exit 0; fi
+printf '\r\n'
 
 F=/data/monitor/ghmirrors.tsv
 touch "$F" 2>/dev/null
 action=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*action=\([a-z]*\).*/\1/p')
 TESTURL="https://raw.githubusercontent.com/octocat/Hello-World/master/README"
-TMPF=/tmp/ghm.body
+TMPF="/tmp/ghm.body.$$"
+C="/tmp/ghm.cand.$$"
+FNEW="$F.new.$$"
+FSORT="$F.s.$$"
+LOCK=/tmp/ghmirror.lock
+case "$action" in
+  test|update)
+    if ! mkdir "$LOCK" 2>/dev/null; then
+      printf '{"ok":false,"msg":"mirror update is already running"}'
+      exit 0
+    fi
+    trap 'rm -f "$TMPF" "$C" "$C.u" "$FNEW" "$FSORT"; rmdir "$LOCK" 2>/dev/null' EXIT
+    ;;
+esac
 
 probe() {
   u="$1"
@@ -57,17 +70,16 @@ probe() {
 }
 
 if [ "$action" = "test" ]; then
-  : > "$F.new"
+  : > "$FNEW"
   while IFS="$(printf '\t')" read -r url name ms; do
     [ -z "$url" ] && continue
     m=$(probe "$url")
-    printf '%s\t%s\t%s\n' "$url" "$name" "$m" >> "$F.new"
+    printf '%s\t%s\t%s\n' "$url" "$name" "$m" >> "$FNEW"
   done < "$F"
-  mv -f "$F.new" "$F"
+  mv -f "$FNEW" "$F"
 fi
 
 if [ "$action" = "update" ]; then
-  C=/tmp/ghm.cand
   : > "$C"
   cut -f1 "$F" 2>/dev/null >> "$C"
   cat >> "$C" <<'POOL'
@@ -90,20 +102,20 @@ POOL
     curl -s -m 8 -A "Mozilla/5.0" "$src" 2>/dev/null | grep -oE 'https?://[a-zA-Z0-9._-]+' | grep -Ei 'ghproxy|ghfast|gh-proxy|ghps|gitmirror|ghp\.|hub\.' | sed 's#/$##' >> "$C"
   done
   sort -u "$C" > "$C.u"
-  : > "$F.new"
+  : > "$FNEW"
   while read -r url; do
     [ -z "$url" ] && continue
     case "$url" in *github.com*|*githubusercontent*) continue ;; esac
     m=$(probe "$url")
     host=$(printf '%s' "$url" | sed 's#https\?://##; s#/.*##')
-    printf '%s\t%s\t%s\n' "$url" "$host" "$m" >> "$F.new"
+    printf '%s\t%s\t%s\n' "$url" "$host" "$m" >> "$FNEW"
   done < "$C.u"
   rm -f "$C" "$C.u"
-  if [ -s "$F.new" ]; then
-    sort -t "$(printf '\t')" -k3 -n "$F.new" > "$F.s"
-    mv -f "$F.s" "$F"
+  if [ -s "$FNEW" ]; then
+    sort -t "$(printf '\t')" -k3 -n "$FNEW" > "$FSORT"
+    mv -f "$FSORT" "$F"
   fi
-  rm -f "$F.new"
+  rm -f "$FNEW"
 fi
 
 printf '['

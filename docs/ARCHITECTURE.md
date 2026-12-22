@@ -2,6 +2,8 @@
 
 本文讲清楚：**谁在跑、跑在哪、数据怎么流、坏了看哪里**。
 
+Rust 渐进迁移及当前 `metrics` 试点见 [RUST_MIGRATION.md](RUST_MIGRATION.md)。
+
 ## 1 运行时组件
 
 | 组件 | 位置 | 谁启动 | 作用 |

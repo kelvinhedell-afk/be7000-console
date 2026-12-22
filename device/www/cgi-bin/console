@@ -11,18 +11,21 @@ if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
 fi
 printf 'Content-Type: application/json\r\n'
 printf 'Cache-Control: no-store\r\n'
-printf '\r\n'
 
-tok=${HTTP_AUTHORIZATION#Bearer }
+. /data/monitor/cgi-auth.sh
+tok=$(cgi_token)
 if [ -z "$tok" ]; then
+  printf 'Status: 401 Unauthorized\r\n\r\n'
   printf '{"ok":false,"code":401,"msg":"missing token"}'
   exit 0
 fi
 code=$(curl -s -o /dev/null -m 8 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
 if [ "$code" != "200" ]; then
+  printf 'Status: 401 Unauthorized\r\n\r\n'
   printf '{"ok":false,"code":401,"msg":"unauthorized"}'
   exit 0
 fi
+printf '\r\n'
 
 body=$(cat)
 b64=$(printf '%s' "$body" | sed -n 's/^cmd=//p' | sed -e 's/%2B/+/g' -e 's/%2F/\//g' -e 's/%3D/=/g')
@@ -35,8 +38,19 @@ fi
 ESC=$(printf '\033')
 export XQ_CMD="$cmd"
 export TERM=dumb
-out=$(timeout -t 30 -s KILL sh -c '. /etc/profile >/dev/null 2>&1; eval "$XQ_CMD"' </dev/null 2>&1 \
-  | head -c 20000 \
-  | sed -e "s/${ESC}\[[0-9;]*[a-zA-Z]//g" -e "s/${ESC}[()][A-Z0-9]//g" -e "s/${ESC}//g")
+umask 077
+TMP="/tmp/xq-console.$$"
+RC="/tmp/xq-console-rc.$$"
+cleanup() { rm -f "$TMP" "$RC"; }
+trap cleanup EXIT
+( timeout -t 30 -s KILL sh -c '. /etc/profile >/dev/null 2>&1; eval "$XQ_CMD"' </dev/null 2>&1; printf '%s\n' "$?" > "$RC" ) \
+  | head -c 20000 > "$TMP"
+code=$(cat "$RC" 2>/dev/null)
+case "$code" in ""|*[!0-9]*) code=1 ;; esac
+out=$(sed -e "s/${ESC}\[[0-9;]*[a-zA-Z]//g" -e "s/${ESC}[()][A-Z0-9]//g" -e "s/${ESC}//g" "$TMP")
 esc=$(printf '%s' "$out" | tr -d '\000-\011\013-\037\177' | awk '{ gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); printf "%s\\n", $0 }')
-printf '{"ok":true,"out":"%s"}' "$esc"
+if [ "$code" -eq 0 ]; then
+  printf '{"ok":true,"code":0,"out":"%s"}' "$esc"
+else
+  printf '{"ok":false,"code":%s,"out":"%s"}' "$code" "$esc"
+fi

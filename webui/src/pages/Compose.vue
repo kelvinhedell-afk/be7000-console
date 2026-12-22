@@ -99,7 +99,11 @@ async function showYaml(name) {
 }
 async function remove(name) {
   if (!window.confirm('删除 compose 项目「' + name + '」？容器会被移除。')) return
-  try { await call('delete', { proj: name }, 'POST'); await load() } catch (e) { error.value = e.message }
+  try {
+    const d = await call('delete', { proj: name }, 'POST')
+    if (d && d.ok === false) { error.value = '删除失败：' + (d.msg || ''); return }
+    await load()
+  } catch (e) { error.value = '删除失败：' + e.message }
 }
 async function create() {
   if (!form.value.name.trim() || !form.value.yaml.trim()) { error.value = '请填写项目名和 YAML'; return }
