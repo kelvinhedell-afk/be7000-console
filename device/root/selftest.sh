@@ -170,7 +170,7 @@ done
 
 # ================= Cron 完整性 ==================
 CRON=$(crontab -l 2>/dev/null)
-for s in ensure.sh wanstat.sh devnames.sh acct.sh acct6.sh docker-guard.sh miot.sh; do
+for s in ensure.sh wanstat.sh devnames.sh acct.sh ctmon.sh docker-guard.sh miot.sh; do
   case "$CRON" in *"$s"*) emit cron "$s" P2 1 0 ok ;; *) emit cron "$s" P2 0 0 "未在 crontab" ;; esac
 done
 

@@ -82,7 +82,7 @@ cat >> /etc/crontabs/root <<'EOF'
 */5 * * * * /data/monitor/docker-guard.sh
 20 4 * * * /data/monitor/yyb_crawl.sh
 40 4 * * * /data/monitor/icon_audit.sh 40
-*/5 * * * * /data/monitor/acct6.sh
+*/5 * * * * /data/monitor/ctmon.sh
 30 5 * * * /data/monitor/audit_cats.sh 80
 40 5 * * * /data/monitor/recat.sh custom
 10 6 * * * /data/monitor/selftest.sh

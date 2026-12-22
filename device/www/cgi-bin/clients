@@ -118,8 +118,8 @@ fi
 
 # default: clients list
 /data/monitor/rate.sh 2>/dev/null
-iptables -w 2 -L XQ_UP -v -x -n 2>/dev/null | awk 'NR > 2 && $3 == "RETURN" { print $8, $2 }' > "$TMPU"
-iptables -w 2 -L XQ_DOWN -v -x -n 2>/dev/null | awk 'NR > 2 && $3 == "RETURN" { print $9, $2 }' > "$TMPD"
+awk -F'\t' '{ print $1, $2 }' /tmp/ctmon/tot.tsv 2>/dev/null > "$TMPU"
+awk -F'\t' '{ print $1, $3 }' /tmp/ctmon/tot.tsv 2>/dev/null > "$TMPD"
 awk -v bf="$BLOCKFILE" -v rf="$REMARKFILE" -v pf="$POLICYFILE" -v acc="$ACC" -v day="$(date +%Y-%m-%d)" -v lu="$TMPU" -v ld="$TMPD" '
   BEGIN {
     while ((getline l < bf) > 0) { gsub(/[ \r]/, "", l); if (l != "") blocked[l] = 1 }

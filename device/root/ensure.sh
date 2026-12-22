@@ -6,6 +6,7 @@ D=@USB@/mi_docker/docker-binaries/docker
 [ -x "$D" ] || exit 0
 
 /data/monitor/ttyd-up.sh 2>/dev/null
+/data/monitor/ctmon.sh 2>/dev/null
 /data/monitor/acct.sh 2>/dev/null
 /data/monitor/policy.sh 2>/dev/null
 

@@ -79,7 +79,7 @@
 
 ### 4.3 定时任务（7）
 
-`ensure.sh` / `wanstat.sh` / `devnames.sh` / `acct.sh` / `acct6.sh` / `docker-guard.sh` / `miot.sh` 全部 P2：**检查它们是否还在 crontab 里**（固件升级后 crontab 会被重置，这是真实发生过的事）。
+`ensure.sh` / `wanstat.sh` / `devnames.sh` / `acct.sh` / `ctmon.sh` / `docker-guard.sh` / `miot.sh` 全部 P2：**检查它们是否还在 crontab 里**（固件升级后 crontab 会被重置，这是真实发生过的事）。
 
 ### 4.4 前端（2）
 

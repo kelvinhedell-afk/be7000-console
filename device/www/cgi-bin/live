@@ -46,12 +46,7 @@ if [ $((now - last_sess)) -ge 3 ] || [ ! -f /tmp/xq_live.sess ]; then
   echo "$now" > "$ST"
 fi
 
-{
-  echo "CHAIN XQ_UP"
-  iptables -w 2 -L XQ_UP -v -x -n 2>/dev/null
-  echo "CHAIN XQ_DOWN"
-  iptables -w 2 -L XQ_DOWN -v -x -n 2>/dev/null
-} > /tmp/xq_live.ipt 2>/dev/null
+cp /tmp/ctmon/tot.tsv /tmp/xq_live.ct 2>/dev/null || : > /tmp/xq_live.ct
 BASE=/data/monitor/acct/base-$(date +%Y-%m-%d).tsv
 
 awk -v state=/tmp/xq_live.state -v base="$BASE" -v sessf=/tmp/xq_live.sess '
@@ -72,15 +67,10 @@ BEGIN {
     split(l, s, "\t")
     if (s[1] != "") SESS[s[1]] = s[2] + 0
   }
-  while ((getline l < "/tmp/xq_live.ipt") > 0) {
-    if (l ~ /^CHAIN /) { split(l, m, " "); cur = m[2]; continue }
-    sub(/^[ \t]+/, "", l)
-    n = split(l, f, /[ \t]+/)
-    if (n < 9) continue
-    if (f[3] != "RETURN") continue
-    b = f[2] + 0
-    if (cur == "XQ_UP") { ip = f[8]; if (ip ~ /^[0-9.]+$/) CU[ip] += b }
-    else if (cur == "XQ_DOWN") { ip = f[9]; if (ip ~ /^[0-9.]+$/) CD[ip] += b }
+  while ((getline l < "/tmp/xq_live.ct") > 0) {
+    split(l, f, "\t")
+    ip = f[1]
+    if (ip ~ /^[0-9.]+$/) { CU[ip] = f[2] + 0; CD[ip] = f[3] + 0 }
   }
   dt = prevTick > 0 ? (tick - prevTick) : 0
   if (dt <= 0.05) { dt = 0.1 }

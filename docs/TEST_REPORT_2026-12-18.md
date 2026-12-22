@@ -86,3 +86,26 @@ CGI 规范要求在响应头与响应体之间输出空行。20 个 CGI 在令�
 - 新前端 `index-Hvedz7SQ.js`（240113 B）+ `index-B3DgKHHv.css` 已同步到 `/data/monitor/v2` 并 `docker cp` 进 `simple-docker`，容器内 `index.html` md5 与 v2 一致（6a070cc69a7dac573996768fcf45e167）。旧 bundle 已从 v2 清理。
 - 文档：VISITS.md §7（QUIC 键与端口复用坑）、TROUBLESHOOTING.md 新增三节、本报告。
 
+## 二次修复：Top8 仍只显示 MB 级——硬件加速导致 XQ 计数漏计（2026-12-23 03:55）
+
+**现象**：上一轮把 XQ 链顶到 `FORWARD` 最前、过滤 0 流量设备之后，用户仍反馈「用户流量 Top8 / 活跃终端 Top8 末端还是只显示 MB」。实测：WAN 今日 rx 5.22 GB，设备合计 84 MB（差 60 倍）。
+
+**根因**
+- 小米原厂固件带硬件加速（`qca_nss_sfe` / `qca_nss_ppe` / `ecm`）：已建立的转发流被卸载到硬件，**绕过 netfilter**，`FORWARD` 上的 XQ 链只数到慢路径首包。证据：`FORWARD` 里 `XQ_UP` 规则 6005 pkts / 1.7 MB，而排在后面的 `ipt_compiler_14` 有 609453 pkts / 210.9 MB；conntrack 里单条连接已达 78 MB。
+- Clash/ShellCrash 的 REDIRECT 走本机 NAT，也不经过 `FORWARD`。
+- 结论：iptables 计数不可作为设备流量来源；conntrack 的 `bytes` 计数器由内核 / ECM 回写，是唯一覆盖全部流量的来源。
+
+**改动**
+- 新增 `device/root/ctmon.sh`：每 3 秒遍历 `/proc/net/nf_conntrack`，按连接五元组（proto/源/目的/端口/id）算字节增量，归属到设备（IPv4 取 `192.168.31.x` 源地址且目的非私网；IPv6 取 `[23]` 开头地址，经 `ip -6 neigh` MAC → IPv4 映射，排除同 /64），写入 `/tmp/ctmon/tot.tsv`（ip / up / down）。每 20 轮检查点 `acct/ct_tot.tsv`，重启自动恢复。
+- `acct.sh`：删除 XQ 链维护与对账，改读 `tot.tsv`；首次切换用 `acct/.src-ct` 标记清一次旧 `base`/`last`（XQ 与 conntrack 不可比）。
+- `rate.sh`、`clients`、`flow`、`live`：全部改读 `tot.tsv`，不再碰 XQ 链。
+- `ensure.sh` 增加 `ctmon.sh` 拉起；`install.sh` cron `acct6.sh` → `ctmon.sh`；`selftest.sh` 检查项同步替换；`backup.sh` 的 need 清单加 `data/monitor/ctmon.sh`；**删除 `acct6.sh`**（IPv6 已并入 ctmon）。
+- 清理路由器上已无用的 `XQ_UP/XQ_DOWN/XQ6_UP/XQ6_DOWN` 链与 FORWARD 跳转，crontab 去掉 `acct6.sh`。
+
+**验证（2026-12-23 03:55–04:00）**
+- BusyBox awk 踩坑：`out (i > 1 ? ":" : "") g[i]` 被解析为函数调用报 `Call to undefined function`，改成 `if (i > 1) out = out ":"; out = out g[i]`。
+- 30 秒对拍：pppoe `rx +6,172,236 / tx +677,939`，ctmon 合计 `up +614,344 / down +6,136,057`（差 ~1%，即路由器自身流量）。
+- `acct.sh` 连续两次运行：第二次写入 flow 增量行；`rate.tsv` 出现非零速率（OnePlus-Ace 910/259 B/s 等）；`clients` 28 条、Top8 数据持续增长。
+- `sh -n` 全部通过（acct/rate/ensure/selftest/backup/ctmon/clients/flow/live）；自检 54/54。
+- 注意：ctmon 上线（03:57）前的当日数据不可追溯；次日开始为完整全天。
+

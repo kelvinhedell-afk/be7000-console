@@ -507,7 +507,7 @@ sh /tmp/x/*/restore/restore.sh --apply --force
 | `*/10 * * * *` | `ensure.sh` | **看门狗**：10 件事自愈 |
 | `*/10 * * * *` | `devnames.sh` | 终端名解析 |
 | `*/15 * * * *` | `miot.sh 4` | 米家设备型号增量更新 |
-| `*/5 * * * *` | `acct6.sh` | IPv6 侧记账 |
+| `*/5 * * * *` | `ctmon.sh` | 逐设备流量计量（conntrack，替代 XQ/iptables 计数） |
 | `*/5 * * * *` | `docker-guard.sh` | dockerd 守卫 |
 | `20 4 * * *` | `yyb_crawl.sh` | 应用商店分类抓取 |
 | `40 4 * * *` | `icon_audit.sh 40` | 图标缺失巡检 |

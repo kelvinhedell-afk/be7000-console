@@ -344,9 +344,14 @@ Clash 只代理 TCP，UDP / QUIC 不走它。部分 YouTube / 抖音走 QUIC，�
 
 ### 「用户流量 Top8」明显偏小、和网关流量差很多
 
-**根因**：Clash/ShellCrash 会把 `-o utun -j ACCEPT` 规则插到 `FORWARD` 最前面，`XQ_UP/XQ_DOWN` 排在它后面就只统计直连流量，TUN 流量全部绕过。
+**根因（两层，2026-12-23 查清）**：
 
-**修法**：`acct.sh` / `acct6.sh` 每次采样前检查 `iptables -L FORWARD -n --line-numbers` 的前两条是不是 `XQ_UP XQ_DOWN`，不是才删除重排到 1、2（IPv6 同理）。**只有不在最前时才重排**——删除再插入会清零计数器，每 5 分钟做一次会丢数据。计数器真的被重置时（重排/重启），acct/rate/clients 按「当前值就是重置后新累计的流量」处理。
+1. Clash/ShellCrash 把 `-o utun -j ACCEPT` 插在 `FORWARD` 最前、代理流量 REDIRECT 到本机 NAT——这两类流量根本不经过 `XQ_UP/XQ_DOWN` 链。
+2. 更关键的是**小米原厂固件的硬件加速**（`qca_nss_sfe` / `qca_nss_ppe` / `ecm`）：已建立的转发流会被卸载到硬件，**绕过 netfilter**，`FORWARD` 链只数到慢路径首包。实测网关今日 4.87 GB 而 `XQ` 合计只有 84 MB（差 60 倍），把 XQ 顶到最前也解决不了。conntrack 的 `bytes` 计数器由内核 / ECM 同步，是唯一能覆盖全部流量的来源。
+
+**修法**：设备流量改由 `ctmon.sh` 计量——每 3 秒遍历 `/proc/net/nf_conntrack`，按连接五元组算字节增量（`/tmp/ctmon/prev.tsv` 存上一轮快照），归属到设备（IPv4 取源地址；IPv6 经邻居表 MAC 映射回 IPv4），累计写到 `/tmp/ctmon/tot.tsv`，每 20 轮检查点到 `acct/ct_tot.tsv`。之后 `acct.sh` / `rate.sh` / `clients` / `flow` / `live` 全部改读 `tot.tsv`，不再碰 `XQ` 链；`acct6.sh` 已删除（IPv6 已并入 `ctmon.sh`）。`ctmon.sh` 由 `ensure.sh`、`acct.sh` 和 `*/5` cron 三重拉起（自带 pid 锁）。实测 ctmon 合计与 pppoe-wan 计数器 30 秒增量一致（差 ~1%，即路由器自身流量）。
+
+**注意**：`ctmon.sh` 上线（2026-12-23 03:57）之前的当日数据无法追溯，当天的「今日流量」只含 03:57 之后的量；次日开始是完整全天。
 
 ### 「活跃终端 Top8」被 0 B/s 的设备占满，或出现重复设备 / 172.17.x / 192.0.0.x
 
@@ -358,4 +363,3 @@ Clash 只代理 TCP，UDP / QUIC 不走它。部分 YouTube / 抖音走 QUIC，�
 
 - 标题原来把被隐藏的后台流量也算进去，改成 `total - bgBytes`，和 chip 之和一致；后台流量单独一行写在脚注。
 - QUIC 的键从 `IP|源端口` 改成 `IP|源端口|目的地址`：浏览器复用同一个本地 UDP 端口连不同服务器时，旧实现会拿新会话的小计数减旧会话的大计数，一次爆出 410 MB 假峰值（详见 [VISITS.md](VISITS.md) §7）。
-

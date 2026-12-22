@@ -350,7 +350,7 @@ verify_set() { # $1=备份集目录 $2=full|fast
   all="$work/listing"
   : > "$all"
   for f in "$set"/payload/*.tar.gz; do tar -tzf "$f" 2>/dev/null >> "$all"; done
-  need="data/monitor/dashboard.js data/monitor/selftest.sh data/monitor/ensure.sh data/monitor/acct.sh data/monitor/miot.sh data/monitor/backup.sh data/monitor/backup_restore.sh data/monitor/www/agh.html data/monitor/www/cgi-bin/live data/monitor/www/cgi-bin/selftest data/monitor/www/cgi-bin/backup data/monitor/www/cgi-bin/clients data/monitor/www/cgi-bin/apps data/monitor/www/cgi-bin/flow data/monitor/www/cgi-bin/compose data/monitor/www/cgi-bin/console data/ssh_persist/init.sh data/ssh_persist/authorized_keys data/ShellCrash/config.yaml etc/crontabs/root"
+need="data/monitor/dashboard.js data/monitor/selftest.sh data/monitor/ensure.sh data/monitor/acct.sh data/monitor/ctmon.sh data/monitor/miot.sh data/monitor/backup.sh data/monitor/backup_restore.sh data/monitor/www/agh.html data/monitor/www/cgi-bin/live data/monitor/www/cgi-bin/selftest data/monitor/www/cgi-bin/backup data/monitor/www/cgi-bin/clients data/monitor/www/cgi-bin/apps data/monitor/www/cgi-bin/flow data/monitor/www/cgi-bin/compose data/monitor/www/cgi-bin/console data/ssh_persist/init.sh data/ssh_persist/authorized_keys data/ShellCrash/config.yaml etc/crontabs/root"
   miss=""; nc=0
   for p in $need; do
     nc=$((nc + 1))

@@ -11,50 +11,24 @@ CUR="$ACC/cur.tsv"
 LAST="$ACC/last.tsv"
 FLOW="$ACC/flow-$DAY.tsv"
 
-iptables -w 2 -n -L XQ_UP >/dev/null 2>&1 || iptables -w 2 -N XQ_UP
-iptables -w 2 -n -L XQ_DOWN >/dev/null 2>&1 || iptables -w 2 -N XQ_DOWN
-# 计数链必须在 FORWARD 最前面：Clash 的 TUN 规则（-o utun ... -j ACCEPT）会插到前面，
-# 若 XQ 只做「不存在才插入」，TUN 流量会绕过计数，设备流量严重偏低。
-# 但只有「不在最前」时才重排：删除再插入会把计数器清零，每 5 分钟清零一次会丢数据。
-TOP=$(iptables -w 2 -L FORWARD -n --line-numbers 2>/dev/null | awk 'NR==3||NR==4{print $2}' | tr '\n' ' ')
-if [ "$TOP" != "XQ_UP XQ_DOWN " ]; then
-  while iptables -w 2 -D FORWARD -j XQ_UP 2>/dev/null; do :; done
-  while iptables -w 2 -D FORWARD -j XQ_DOWN 2>/dev/null; do :; done
-  iptables -w 2 -I FORWARD 1 -j XQ_UP
-  iptables -w 2 -I FORWARD 2 -j XQ_DOWN
+# ── 设备流量来源：ctmon.sh（conntrack 字节计数）───────────────────────────────
+# 原 iptables XQ_UP/XQ_DOWN 在小米原厂固件下严重漏计：qca_nss_sfe / qca_nss_ppe / ecm 的
+# 硬件加速会把已建立的转发流卸载出 netfilter，FORWARD 链只数到慢路径首包；Clash 的
+# REDIRECT 走本机 NAT，也不经过 FORWARD。实测 WAN 今日 4.87 GB 而 XQ 合计只有 84 MB。
+# ctmon.sh 每 3 秒遍历 /proc/net/nf_conntrack 按连接算字节增量，写入 /tmp/ctmon/tot.tsv
+# （ip<TAB>up<TAB>down，IPv6 经邻居表 MAC 归并到 IPv4），这里直接读它作为累计计数。
+# 计量源切换后旧的 XQ 基准（base/last）与 conntrack 计数不可比，清一次以免今日/速率错乱。
+if [ ! -f "$ACC/.src-ct" ]; then
+  rm -f "$LAST" "$BASE"
+  : > "$ACC/.src-ct"
 fi
-
-IPS=$( (awk '{print $3}' /tmp/dhcp.leases 2>/dev/null; awk 'NR>1{print $1}' /proc/net/arp 2>/dev/null) )
-for ip in $IPS; do
-  case "$ip" in ""|*[!0-9.]*) continue ;; esac
-  iptables -w 2 -C XQ_UP -s "$ip" -j RETURN 2>/dev/null || iptables -w 2 -A XQ_UP -s "$ip" -j RETURN
-  iptables -w 2 -C XQ_DOWN -d "$ip" -j RETURN 2>/dev/null || iptables -w 2 -A XQ_DOWN -d "$ip" -j RETURN
-done
-
-KEEP=" $(printf '%s ' $IPS) "
-for ip in $(iptables -S XQ_UP 2>/dev/null | sed -n 's/.*-s \([0-9.]*\)\/32.*/\1/p'); do
-  case "$KEEP" in *" $ip "*) continue ;; esac
-  while iptables -w 2 -D XQ_UP -s "$ip/32" -j RETURN 2>/dev/null; do :; done
-  while iptables -w 2 -D XQ_DOWN -d "$ip/32" -j RETURN 2>/dev/null; do :; done
-done
-
-TMPU="/tmp/xq_up.$$"
-TMPD="/tmp/xq_dn.$$"
-iptables -w 2 -L XQ_UP -v -x -n 2>/dev/null > "$TMPU"
-iptables -w 2 -L XQ_DOWN -v -x -n 2>/dev/null > "$TMPD"
-awk 'NR > 2 && $3 == "RETURN" { print $8, $2 }' "$TMPU" > "$ACC/up.tmp"
-awk 'NR > 2 && $3 == "RETURN" { print $9, $2 }' "$TMPD" > "$ACC/down.tmp"
-rm -f "$TMPU" "$TMPD"
-
-if [ -s "$ACC/up.tmp" ]; then
-  awk -v uf="$ACC/up.tmp" -v df="$ACC/down.tmp" 'BEGIN {
-    while ((getline l < uf) > 0) { split(l, a, " "); u[a[1]] += a[2] }
-    while ((getline l < df) > 0) { split(l, a, " "); d[a[1]] += a[2] }
-    for (ip in u) { v = (ip in d) ? d[ip] : 0; printf "%s\t%s\t%s\n", ip, u[ip], v }
-  }' > "$CUR.tmp"
-  if [ -s "$CUR.tmp" ]; then mv -f "$CUR.tmp" "$CUR"; else rm -f "$CUR.tmp"; fi
+if [ -x /data/monitor/ctmon.sh ]; then
+  /data/monitor/ctmon.sh 2>/dev/null
 fi
-rm -f "$ACC/up.tmp" "$ACC/down.tmp"
+TOT=/tmp/ctmon/tot.tsv
+if [ -s "$TOT" ]; then
+  cp "$TOT" "$CUR.tmp" && mv -f "$CUR.tmp" "$CUR"
+fi
 
 if [ -s "$LAST" ] && [ -s "$CUR" ]; then
   awk -v lf="$LAST" -v cf="$CUR" -v d="$DAY" -v h="$HOUR" 'BEGIN {

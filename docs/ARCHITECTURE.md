@@ -32,7 +32,7 @@ Rust 渐进迁移及当前 `metrics` 试点见 [RUST_MIGRATION.md](RUST_MIGRATIO
 ## 3 数据流
 
 ```
-流量：iptables/nft 计数 → acct.sh（每 5 分钟）→ acct/flow-YYYY-MM-DD.tsv
+流量：ctmon.sh 每 3 秒读 /proc/net/nf_conntrack 按连接算增量 → /tmp/ctmon/tot.tsv → acct.sh（每 5 分钟）→ acct/flow-YYYY-MM-DD.tsv
                                               → acct/hist-YYYY-MM-DD.tsv（按域名聚合）
                          前端 flow/clients/apps → CGI 读 tsv 出 JSON
 
@@ -83,7 +83,7 @@ Rust 渐进迁移及当前 `metrics` 试点见 [RUST_MIGRATION.md](RUST_MIGRATIO
 | `*/5` | `docker-guard.sh` | 容器守护 |
 | `20 4` | `yyb_crawl.sh` | 应用图标抓取 |
 | `40 4` | `icon_audit.sh 40` | 图标审计（每批 40） |
-| `*/5` | `acct6.sh` | IPv6 流量采集 |
+| `*/5` | `ctmon.sh` | 逐设备流量计量（conntrack，含 IPv6；已取代 iptables XQ 链与 acct6.sh） |
 | `30 5` | `audit_cats.sh 80` | 应用分类审计 |
 | `40 5` | `recat.sh custom` | 自定义分类重算 |
 | `10 6` | `selftest.sh` | 每日自检（53 项） |

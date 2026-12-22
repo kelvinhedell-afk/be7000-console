@@ -13,8 +13,10 @@ SN="$ACC/sample.$$"
 RT="$ACC/rate.$$"
 cleanup() { rm -f "$U" "$D" "$SN" "$RT" "$BASE.tmp.$$"; rmdir "$LOCK" 2>/dev/null; }
 trap cleanup EXIT
-iptables -w 2 -L XQ_UP -v -x -n 2>/dev/null | awk 'NR > 2 && $3 == "RETURN" { u[$8] += $2 } END { for (ip in u) printf "%s\t%d\n", ip, u[ip] }' > "$U"
-iptables -w 2 -L XQ_DOWN -v -x -n 2>/dev/null | awk 'NR > 2 && $3 == "RETURN" { d[$9] += $2 } END { for (ip in d) printf "%s\t%d\n", ip, d[ip] }' > "$D"
+# 计数源：ctmon.sh 的 /tmp/ctmon/tot.tsv（conntrack 字节累计，ip up down）。
+# 不用 iptables XQ 链：小米固件硬件加速会卸载已建立流，XQ 只数到慢路径首包。
+awk -F'\t' '{ u[$1] += $2 } END { for (ip in u) printf "%s\t%d\n", ip, u[ip] }' /tmp/ctmon/tot.tsv 2>/dev/null > "$U"
+awk -F'\t' '{ d[$1] += $3 } END { for (ip in d) printf "%s\t%d\n", ip, d[ip] }' /tmp/ctmon/tot.tsv 2>/dev/null > "$D"
 if [ ! -s "$BASE" ]; then
   awk -v uf="$U" -v df="$D" 'BEGIN {
     while ((getline l < uf) > 0) { split(l, a, "\t"); u[a[1]] = a[2] }
