@@ -240,7 +240,7 @@ prune_remote() {
     fi
     say "远端保留: 日备 $nd/$KEEP_DAILY 周备 $nw/$KEEP_WEEKLY"
     # 整包也按数量保留（默认 6 个）
-    pl=$(dav_list "$REMOTE_ROOT/packs" 2>/dev/null | grep '\.tar\.gz$' | sed 's/\.tar\.gz$//' | sort)
+    pl=$(dav_list "$REMOTE_ROOT/packs" 2>/dev/null | grep '\.tar\.gz$' | sed 's#^packs/##; s#\.tar\.gz$##' | sort)
     pn=$(echo "$pl" | grep -c .)
     kp=${KEEP_PACKS:-6}
     if [ "$pn" -gt "$kp" ]; then
