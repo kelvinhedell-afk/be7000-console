@@ -203,8 +203,13 @@ case "$action" in
     printf ']}\n'
     ;;
   schedule)
-    printf '{"ok":true,"auto":"每日 03:35","weekly":"每周三 03:35（含镜像与静态资源）","keep":"保留 7 套日备 + 4 套周备","next":"%s"}\n' \
-      "$(date -d '+1 day' '+%F 03:35' 2>/dev/null || echo '次日 03:35')"
+    kd=14; kw=4
+    [ -f /data/monitor/nas.conf ] && {
+      _v=$(sed -n 's/^KEEP_DAILY=\([0-9]*\).*/\1/p' /data/monitor/nas.conf | head -1); [ -n "$_v" ] && kd=$_v
+      _v=$(sed -n 's/^KEEP_WEEKLY=\([0-9]*\).*/\1/p' /data/monitor/nas.conf | head -1); [ -n "$_v" ] && kw=$_v
+    }
+    printf '{"ok":true,"auto":"每日 03:35","weekly":"每周日 03:35（含镜像与静态资源）","keep":"保留 %s 套日备 + %s 套周备","next":"%s"}\n' \
+      "$kd" "$kw" "$(date -d '+1 day' '+%F 03:35' 2>/dev/null || echo '次日 03:35')"
     ;;
   restorecmd)
     d="$BK/latest"
@@ -370,12 +375,20 @@ case "$action" in
       if ps w 2>/dev/null | grep -q '[n]as_sync.sh'; then
         printf '{"ok":false,"msg":"正在同步中，请等这次结束"}\n'; exit 0
       fi
-      s=$(param set); [ -z "$s" ] && s=latest
-      if [ "$s" = "latest" ]; then d=$lt; else d=$(set_of "$s"); fi
-      [ -z "$d" ] && d=$lt
-      [ -n "$d" ] && [ -d "$d" ] || { printf '{"ok":false,"msg":"找不到要同步的备份集"}\n'; exit 0; }
-      ( sh /data/monitor/nas_sync.sh "$d" >/tmp/nas-live.log 2>&1 & )
-      printf '{"ok":true,"started":true,"set":"%s"}\n' "$(js_esc "$(basename "$d")")"
+      s=$(param set)
+      if [ -z "$s" ] || [ "$s" = "latest" ]; then
+        # 面板「立即完整备份并同步」：先做一次周备（含镜像/引擎/静态资源），再自动推 NAS
+        if ps w 2>/dev/null | grep -q '[b]ackup.sh run'; then
+          printf '{"ok":false,"msg":"已有备份在运行，请等它结束"}\n'; exit 0
+        fi
+        ( BE_TAG=manual BE_WEEKLY=1 sh /data/monitor/backup.sh run >/tmp/nas-live.log 2>&1 & )
+        printf '{"ok":true,"started":true,"mode":"weekly"}\n'
+      else
+        d=$(set_of "$s")
+        [ -n "$d" ] && [ -d "$d" ] || { printf '{"ok":false,"msg":"找不到要同步的备份集"}\n'; exit 0; }
+        ( sh /data/monitor/nas_sync.sh "$d" >/tmp/nas-live.log 2>&1 & )
+        printf '{"ok":true,"started":true,"mode":"sync","set":"%s"}\n' "$(js_esc "$(basename "$d")")"
+      fi
     else
       printf '{"ok":true,"enabled":%s,"type":"%s","dav":"%s","ftp":"%s:%s","keep_daily":%s,"keep_weekly":%s,"push":"%s","state":%s}\n' \
         "$([ "$en" = "1" ] && echo true || echo false)" "$(js_esc "$typ")" "$(js_esc "$dav")" \

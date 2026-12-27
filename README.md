@@ -257,6 +257,8 @@ ShellCrash dns log ─────┘                     └→ hist-YYYY-MM-DD
 - **U 盘**：`/mnt/usb-*/backups/set-YYYYMMDD-HHMM[-w]/`，保留日备 7 + 周备 4；
 - **NAS（WebDAV 优先，失败自动回落 FTP）**：同步同样的目录结构，局域网约 20 MB/s，日备 1–2 秒、周备 9–12 秒；保留日备 14 + 周备 4 + 整包 6。
 
+面板「立即完整备份并同步」= 先做一次**周备**（含镜像、Docker 引擎、静态资源，约 180 MB，约 6 分钟），校验通过后自动推 NAS；只补传某一套时用 `nas_sync.sh <set>`。
+
 另附一层「整包」：`packs/<set>.tar.gz`，一个文件就能拷走全套。
 
 **当时为什么自研**

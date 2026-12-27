@@ -463,6 +463,7 @@ do_run() {
   phase() {
     printf '{"running":true,"phase":"%s","set":"%s","started":"%s"}\n' "$1" "$NAME" "$START_AT" > "$STATUS"
     log "phase $1"
+    say "phase $1"
   }
   phase start
   log "=== begin $NAME tag=$tag weekly=$weekly usb=$USB docker=$DKR"
@@ -493,9 +494,11 @@ do_run() {
     phase nas
     if NAS_R=$(sh "$MON/nas_sync.sh" "$SET" 2>&1); then
       log "nas ok: $NAS_R"
+      say "$NAS_R"
       say "已同步到 NAS"
     else
       log "nas fail: $(printf '%s' "$NAS_R" | tail -3 | tr '\n' ' ')"
+      say "$NAS_R"
       say "NAS 同步失败（本地备份不受影响，稍后自动重试）"
     fi
   fi

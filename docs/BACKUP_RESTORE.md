@@ -205,6 +205,8 @@ sh restore.sh --apply --force
 
 配置见 `config/nas.conf.example`。改完不用重启。
 
+面板「立即完整备份并同步」= 先做一次**周备**（`BE_WEEKLY=1`，含镜像 / Docker 引擎 / 静态资源，约 180 MB），校验通过后自动推 NAS（约 6 分钟）；只同步已有某套时用 `nas_sync.sh <set>` 或 `POST ?action=nas&set=NAME`。
+
 从 NAS 恢复：面板「从地址导入」填 NAS 的 WebDAV 直链，或命令行。
 
 ## 7 保留与容量

@@ -330,13 +330,15 @@ async function syncNas() {
   nasLines.value = []
   try {
     const d = await call('/backup?action=nas', { method: 'POST' })
-    if (!d || d.ok === false) { nasMsg.value = (d && d.msg) || '启动失败'; return }
-    for (let i = 0; i < 90; i++) {
+    if (!d || d.ok === false || d.started === false) { nasMsg.value = (d && d.msg) || '启动失败'; return }
+    let done = false
+    for (let i = 0; i < 240; i++) {
       await new Promise(r => setTimeout(r, 2000))
       const s = await call('/backup?action=nasstatus')
       nasLines.value = (s && s.lines) || []
-      if (/完成|失败|FAIL/.test(nasLines.value.join('\n'))) break
+      if (/备份完成|NAS 同步失败|错误|FAIL|已有备份/.test(nasLines.value.join('\n'))) { done = true; break }
     }
+    if (!done) nasMsg.value = '周备仍在后台进行，请稍后刷新查看结果'
     const g = await call('/backup?action=nas')
     if (g && g.ok) nas.value = g
   } catch (e) {
@@ -620,10 +622,10 @@ onActivated(loadAll)
         </div>
         <div class="flex items-center gap-2">
           <button class="btn btn-primary h-7 px-2 text-[11px]" :disabled="nasBusy || !nas || nas.enabled === false" @click="syncNas">
-            {{ nasBusy ? '同步中…' : '立即同步最新一套' }}
+            {{ nasBusy ? '周备并同步中…' : '立即完整备份并同步' }}
           </button>
           <span v-if="nasMsg" class="text-[11px] text-danger">{{ nasMsg }}</span>
-          <span v-else-if="nasBusy" class="text-[11px] text-faint">正在上传并逐文件校验（周备约 180 MB，局域网十几秒）</span>
+          <span v-else-if="nasBusy" class="text-[11px] text-faint">先做一次周备（含镜像与引擎，约 180 MB），再上传并逐文件校验，约 3 分钟</span>
         </div>
         <pre v-if="nasLines.length" class="text-[11px] font-mono text-muted bg-black/5 rounded p-2 max-h-40 overflow-auto whitespace-pre-wrap">{{ nasLines.join('\n') }}</pre>
         <div class="text-[11px] text-faint">
