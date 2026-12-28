@@ -19,6 +19,51 @@
 
 ---
 
+## 0 2026-12-28 重大升级：特征库「域名优先」，三端同源
+
+> 核心要求：**特征码库不只匹配手机应用包名，更要匹配域名**——因为应用访问分布和概览「正在访问」真正拿到的是连接域名与目标 IP，不是包名。
+
+### 0.1 单一事实源 `app_domains.tsv` + 匹配引擎 `libmatch.lua`
+
+| 文件 | 角色 |
+| --- | --- |
+| [`device/root/app_domains.tsv`](../device/root/app_domains.tsv) | **域名规则单一事实源**：`@app` 定义网络/云服务专用卡（`svc_mijia`、`svc_apple`、`svc_tencentdocs`、`svc_wemeet`、`svc_dnspod` 等 24+ 张），`appId|suffix/exact|域名|优先级` 精确到子域名归属，`appId|drop|域名` 摘除错位域名（如把 `docs.qq.com` 从微信摘掉归给腾讯文档），`@bg|域名` 定义后台心跳/探测/更新噪声，`appId|cidr|网段|优先级` 纯 IP 兜底 |
+| [`device/root/libmatch.lua`](../device/root/libmatch.lua) | 设备端唯一匹配器（Lua）：`match_host` / `match_ip` / `is_bg` / `cipForHost`（代表域名）/ `is_bg` 优先于业务归属 |
+| [`webui/src/apps.js`](../webui/src/apps.js) | 前端匹配器（JS）：同一套 `suffix`/`exact`/`drop`/`prio`/`bg` 语义，最长后缀优先 + 优先级 + 具体度决胜，与 Lua 版逐样本对拍 |
+| [`device/root/apps_list.lua`](../device/root/apps_list.lua) | `/cgi-bin/apps` 的数据组装器：合并 `apps.tsv`、`custom-apps.tsv` 和 `app_domains.tsv` 的 `@app` 服务卡，输出统一 `domains` + `drop` 列表；服务卡只有真实抓到专属图标才填 `icon`（否则留空显示首字圆标，绝不借别家图标） |
+| [`device/root/domain_rules_sync.sh`](../device/root/domain_rules_sync.sh) | 把 `app_domains.tsv` 的规则反向同步进 `apps.tsv`/`custom-apps.tsv` 第 5 列 `domains`（幂等，按 md5 只在变化时原子替换）。在 `ensure.sh`（每 10 分钟）、`install.sh` 以及「增/删应用、改自定义域名」CGI 中自动调用。这样 **policy.sh（按应用拉黑）和流量账本也拿到完整域名集** |
+| [`device/root/visit_collect.lua`](../device/root/visit_collect.lua) | 连接层归因采集：Clash 会话 + `/proc/net/nf_conntrack` + AdGuard DNS 反查三源融合，输出 `rows` 第 6 列直接带 `aid`（应用/服务 id），前端不用再猜 |
+
+### 0.2 归因链路（一个连接怎么认出来是哪个服务）
+
+```
+Clash /connections (host, sniffHost, destinationIP, bytes) + conntrack (src, sport, dst, dport, bytes)
+  ① 客户端归一 normClient：读 /proc/net/arp 与 ip -6 neigh，把手机的 IPv6 源地址归一到该设备的 IPv4
+     （否则手机 DNS 查在 IPv4 上、连接走 IPv6，永远对不上号，还被拆成两台终端）
+  ② 目标域名解析：
+     a) Clash m.host / m.sniffHost 非空 -> 直接用它，并顺手「学习」(客户端IP, 目标IP) -> 域名（写 clash_ip.tsv 保留 30 分钟）
+     b) 域名空 -> 查 (客户端IP, 目标IP) 学习表 -> 再查 AdGuard DNS (客户端IP, 目标IP) 表 -> 再查 目标IP->域名 表（含 fake-ip 198.18.x）
+     c) 仍空（纯 IP 流量）-> lm.match_ip 按 CIDR 规则匹配公共 DNS/云服务网段，命中则填 aid 和代表域名
+  ③ 后台噪声分流 lm.is_bg：
+     - ctx.bg 后缀优先判断（不能被 apple.com 之类宽规则抢走 push.apple.com）
+     - 无 '.' 的裸主机名（mDNS/NetBIOS 广播如 home）直接算后台
+     - 命中的字节计入 bgRows / bgBytes，概览底部显示「后台流量 X（心跳/联网探测/遥测，已单独统计）」
+  ④ 业务归属 aid = lm.match_host(ctx, host)（最长后缀 + 最高优先级 + drop 排除）
+  ⑤ 滑动窗口（默认 600 秒）合并 agg_ct.tsv：旧记录重过一遍 is_bg，规则一改立即生效，不会把误判留满 10 分钟
+```
+
+### 0.3 实测效果与一致性验证
+
+- **前后端一致性对拍**：在设备上用 `libmatch.lua` 判定 1777 个样本（真实域名 + `www.`/`a.b.` 变体、CIDR 内/外 IP、后台域名），拉回本地用 `webui/src/apps.js` 逐条判定——**1777/1777 完全一致，0 差异**，20 项语义断言 0 失败。
+- **真机 HTTP 实测 `/cgi-bin/visits`**（25 条活跃访问行）：**25/25 全部命中具体应用/服务（100% 字节归因）**，后台流量单独归入 `bgRows`。实测识别出：本机电脑在跑 Kimi、DeepSeek、npm 软件源、GitHub、Microsoft；NAS 在跑 115 网盘、Cloudflare；另一台手机在跑高德地图、OPPO/一加系统服务；IoT 设备在跑米家 IoT 平台；远程控制机在跑向日葵——每一类都落到了对应的具体 IP 客户端上。
+
+### 0.4 本轮揪出的两个隐藏致命 bug
+
+1. **Lua `string.find` 的 plain 模式写了 `host:find('%.', pos, true)`**：`plain=true` 下 `'%.%'` 是字面百分号加点，永远找不到！导致 `match_host` 和 `is_bg` 的「逐级剥标签」循环只跑第一轮就退出——**所有二级以下子域名（`harness.deepseek.com`、`dldir1.qq.com` 等）和后台子域名全部匹配不到**。已改为 `host:find('.', pos, true)`（共 3 处）。
+2. **`visit_collect.lua` 里调了不存在的 `os.getpid()`**，每次原子写临时文件都崩；且原 CGI 把 stderr 全部丢 `/dev/null` 一直没暴露。已改用表地址十六进制串生成唯一临时文件名，并把采集错误落盘到 `/tmp/visits/err.log`、`err_dns.log` 便于排障。
+
+---
+
 ## 1 症状与判定
 
 | 现象 | 说明 |

@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch } from 'vue'
 import { enqueue, dropPending } from '../queue'
-import { buildAppIndex, appOfHost, isBackground, etld, loadAppCache, saveAppCache } from '../apps'
+import { buildAppIndex, appOfHost, appOfVisitRow, isBackground, etld, loadAppCache, saveAppCache } from '../apps'
 import { cgiFetch, cgiJson } from '../cgi'
 
 const HOST = location.hostname
@@ -464,15 +464,32 @@ async function loadDeviceApps() {
           const src = String(r[0] || '')
           const host = r[1]
           const b = Number(r[2]) || 0
-          if (!host || !b || isBackground(host)) continue
+          const aid = r[5] || ''
+          if (!host || !b || (!aid && isBackground(host))) continue
           const ip = src.indexOf(':') >= 0 ? ipOfMac[src.toUpperCase()] : (src.indexOf('.') >= 0 ? src : ipOfMac[src.toUpperCase()])
           if (!ip) continue
-          const a = appOfHost(appIndex.value, host)
-          const nm = a ? a.name : etld(host)
+          const a = appOfVisitRow(appIndex.value, host, aid)
+          const nm = a ? a.name : host
+          const ak = a ? ('a:' + a.id) : ('d:' + host)
           acc[ip] = acc[ip] || {}
-          const e = acc[ip][nm] || (acc[ip][nm] = { id: a ? a.id : '', name: nm, n: 0, bytes: 0 })
+          const e = acc[ip][ak] || (acc[ip][ak] = { id: a ? a.id : '', icon: a ? (a.icon || a.id) : '', name: nm, n: 0, bytes: 0 })
           e.bytes += b
           e.n += 1
+        }
+        // 叠加该客户端近窗口内的非后台域名解析（覆盖智能家居 / 低流量设备只发少量包的识别场景）
+        if (Array.isArray(v.dns)) {
+          for (const d of v.dns) {
+            const ip = String(d[0] || '')
+            const host = d[1]
+            const cnt = Number(d[2]) || 0
+            const aid = d[4] || ''
+            if (!ip || !host || isBackground(host)) continue
+            const a = appOfVisitRow(appIndex.value, host, aid)
+            if (!a || (!aid && isBackground(host))) continue
+            acc[ip] = acc[ip] || {}
+            const e = acc[ip]['a:' + a.id] || (acc[ip]['a:' + a.id] = { id: a.id, icon: a.icon || a.id, name: a.name, n: 0, bytes: 0 })
+            e.n += cnt
+          }
         }
         got = Object.keys(acc).length > 0
       }
@@ -487,7 +504,7 @@ async function loadDeviceApps() {
         const a = appOfHost(appIndex.value, host)
         const nm = a ? a.name : etld(host)
         acc[ip] = acc[ip] || {}
-        const x = acc[ip][nm] || (acc[ip][nm] = { id: a ? a.id : '', name: nm, n: 0, bytes: 0 })
+        const x = acc[ip][nm] || (acc[ip][nm] = { id: a ? a.id : '', icon: a ? (a.icon || a.id) : '', name: nm, n: 0, bytes: 0 })
         x.n += 1
       }
     }
@@ -600,12 +617,15 @@ const appTraffic = computed(() => {
     for (const r of visitRows.value) {
       const host = r[1]
       const b = Number(r[2]) || 0
-      if (!host || !b || isBackground(host)) continue
-      const a = appOfHost(appIndex.value, host)
-      const nm = a ? a.name : etld(host)
-      m[nm] = (m[nm] || 0) + b
+      const aid = r[5] || ''
+      if (!host || !b || (!aid && isBackground(host))) continue
+      const a = appOfVisitRow(appIndex.value, host, aid)
+      const key = a ? ('a:' + a.id) : ('d:' + host)
+      const nm = a ? a.name : host
+      const e = m[key] || (m[key] = { name: nm, v: 0 })
+      e.v += b
     }
-    const list = Object.keys(m).map(k => ({ name: k, v: m[k] })).sort((x, y) => y.v - x.v)
+    const list = Object.keys(m).map(k => m[k]).sort((x, y) => y.v - x.v)
     if (list.length) return { list, bytes: true }
   }
   const m = {}
@@ -1138,7 +1158,7 @@ watch(tab, v => {
               <td class="td">
                 <div class="flex flex-wrap gap-1.5 w-[300px] overflow-hidden">
                   <span v-for="a in (appByIp[c.ip] || [])" :key="a.name" class="inline-flex items-center gap-1 h-[22px] pl-0.5 pr-2 rounded-md bg-raised">
-                    <img :src="ICON + a.id + '.png'" class="w-[18px] h-[18px] rounded object-contain bg-surface" @error="e => e.target.style.visibility = 'hidden'" />
+                    <img v-if="a.id" :src="ICON + (a.icon || a.id) + '.png'" class="w-[18px] h-[18px] rounded object-contain bg-surface" @error="e => e.target.style.visibility = 'hidden'" />
                     <span class="text-[11px]">{{ a.name }}</span>
                     <span class="text-[10px] text-faint">{{ a.bytes ? bytes(a.bytes) : a.n }}</span>
                   </span>
@@ -1196,7 +1216,7 @@ watch(tab, v => {
 
           <div v-if="(appByIp[c.ip] || []).length" class="flex flex-wrap gap-1.5 mt-2">
             <span v-for="a in appByIp[c.ip]" :key="a.name" class="inline-flex items-center gap-1 h-[20px] pl-0.5 pr-1.5 rounded-md bg-raised">
-              <img :src="ICON + a.id + '.png'" class="w-4 h-4 rounded object-contain" @error="e => e.target.style.visibility = 'hidden'" />
+              <img v-if="a.id" :src="ICON + (a.icon || a.id) + '.png'" class="w-4 h-4 rounded object-contain" @error="e => e.target.style.visibility = 'hidden'" />
               <span class="text-[10px]">{{ a.name }}</span>
               <span v-if="a.bytes" class="text-[9px] text-faint">{{ bytes(a.bytes) }}</span>
             </span>

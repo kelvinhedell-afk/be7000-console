@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { enqueue } from '../queue'
-import { buildAppIndex, appOfHost, isBackground, etld, fmtBytes, loadAppCache, saveAppCache } from '../apps'
+import { buildAppIndex, appOfHost, appOfVisitRow, isBackground, etld, fmtBytes, loadAppCache, saveAppCache } from '../apps'
 import { cgiJson } from '../cgi'
 
 const HOST = location.hostname
@@ -105,7 +105,7 @@ async function loadExtras() {
   try {
     try { const d = await qcg('clients?action=clients', 8000); if (Array.isArray(d)) clients.value = d } catch (e) { }
     try { const d = await qcg('conn', 5000); if (d) conn.value = d } catch (e) { }
-    if (!apps.value.length) await ensureApps()
+    if (!apps.value.length || Date.now() - lastAppsLoad > 120000) ensureApps()
     if (!inflight.act || Date.now() - inflight.act > 60000) {
       inflight.act = Date.now()
       try { const d = await qcg('activity?limit=200', 10000); if (d && d.data) rows.value = d.data } catch (e) { }
@@ -115,10 +115,11 @@ async function loadExtras() {
 
 // 应用库：首屏被队列挤掉时重试，成功后写本地缓存供下次秒开
 let appTries = 0
+let lastAppsLoad = 0
 async function ensureApps() {
   try {
     const d = await qcg('apps', 12000)
-    if (Array.isArray(d) && d.length) { apps.value = d; saveAppCache(d) }
+    if (Array.isArray(d) && d.length) { apps.value = d; saveAppCache(d); lastAppsLoad = Date.now() }
   } catch (e) {
     if (appTries++ < 4) setTimeout(() => { if (!apps.value.length) ensureApps() }, 2500)
   }
@@ -264,10 +265,13 @@ const quicRows = computed(() => {
 const visitAgg = computed(() => {
   const empty = { apps: [], list: [], hosts: [], bgBytes: 0, quicBytes: 0, total: 0, has: false }
   const d = visits.value
-  if (!d || !d.ok || (!Array.isArray(d.rows) || !d.rows.length) && !(Array.isArray(d.quic) && d.quic.length)) return empty
+  if (!d || !d.ok) return empty
+  const hasRows = (Array.isArray(d.rows) && d.rows.length) || (Array.isArray(d.quic) && d.quic.length)
+  const bgBytesSrv = Number(d.bgBytes) || 0
+  if (!hasRows && bgBytesSrv <= 0) return empty
   const agg = new Map()
   const hosts = new Map()
-  let bg = 0
+  let bg = bgBytesSrv
   let total = 0
   let quicTotal = 0
   for (const r of (d.rows || [])) {
@@ -275,14 +279,17 @@ const visitAgg = computed(() => {
     const host = r[1]
     const bytes = Number(r[2]) || 0
     const ts = Number(r[3]) || 0
+    const aid = r[5] || ''
     if (!host || !bytes) continue
     total += bytes
-    if (isBackground(host)) { bg += bytes; continue }
-    const a = appOfHost(appIndex.value, host)
-    const key = a ? 'a:' + a.id : 'd:' + etld(host)
+    if (!aid && isBackground(host)) { bg += bytes; continue }
+    // 优先用后端 libmatch 判定的 aid（已综合 DNS 缓存 / 包名 / CIDR），并用 appOfVisitRow 与前端规则库交叉对齐
+    const a = appOfVisitRow(appIndex.value, host, aid)
+    const key = a ? 'a:' + a.id : 'd:' + host
     let e = agg.get(key)
     if (!e) {
-      e = { key, app: a, name: a ? a.name : etld(host), cat: a ? (a.cat || '其他') : '其他', icon: !!a, bytes: 0, devs: {}, hosts: {}, last: 0 }
+      const iconId = a ? (a.icon !== undefined && a.icon !== null ? a.icon : a.id) : ''
+      e = { key, app: a, name: a ? a.name : host, cat: a ? (a.cat || '其他') : '未归类域名', icon: !!iconId, iconId, bytes: 0, devs: {}, hosts: {}, last: 0 }
       agg.set(key, e)
     }
     e.bytes += bytes
@@ -321,7 +328,7 @@ const visitAgg = computed(() => {
     ...h,
     devList: Object.keys(h.devs).map(srcName),
   }))
-  return { apps: list.filter(e => e.app).slice(0, 12), list: list.slice(0, 12), hosts: hostList.slice(0, 8), bgBytes: bg, quicBytes: quicTotal, total, has: list.length > 0 }
+  return { apps: list.filter(e => e.app).slice(0, 12), list: list.slice(0, 12), hosts: hostList.slice(0, 8), bgBytes: bg, quicBytes: quicTotal, total, has: list.length > 0 || bg > 0 }
 })
 
 // 回退：Clash 不可用时仍用 DNS 日志（8 亿旧逻辑，仅保底）
@@ -346,11 +353,22 @@ const dnsUrls = computed(() => {
   return Object.keys(m).sort((a, b) => m[b] - m[a]).slice(0, 8).map(k => ({ name: k, n: m[k], bytes: 0, app: appOfHost(appIndex.value, k), devList: [] }))
 })
 const usingVisits = computed(() => visitAgg.value.has)
-const visiting = computed(() => usingVisits.value ? (visitAgg.value.list || []) : dnsVisiting.value)
+const visiting = computed(() => {
+  const list = usingVisits.value ? (visitAgg.value.list || []) : dnsVisiting.value
+  // 已识别到具体应用/服务的行优先；识别到域名但未归入特征库的显示为「未归类域名」提示框（不占应用图标，仍可见访问了什么）；纯裸 IP 未知流量不进卡片
+  return list
+})
 const urls = computed(() => usingVisits.value ? visitAgg.value.hosts : dnsUrls.value)
+const unidentBytes = computed(() => {
+  const d = visits.value
+  if (!usingVisits.value || !d || !Array.isArray(d.unknown)) return 0
+  let s = 0
+  for (const u of d.unknown) s += Number(u[1]) || 0
+  return s
+})
 const visitNote = computed(() => {
   // 标题只显示可见的前台流量：原先把被隐藏的后台流量也算进去，数字和下面的 chip 对不上
-  if (usingVisits.value) return '近 10 分钟 · ' + fmtBytes(Math.max(0, visitAgg.value.total - visitAgg.value.bgBytes))
+  if (usingVisits.value) return '近 10 分钟 · ' + fmtBytes(visitAgg.value.total)
   return 'DNS 记录（实时连接不可用）'
 })
 // 只列真正有流量的设备：0 流量 / 0 速率的在线表占位行不占 Top8
@@ -578,16 +596,20 @@ onUnmounted(() => {
         <div class="card-body">
         <div class="flex flex-wrap gap-2">
           <div v-for="a in visiting" :key="a.key || a.id" class="flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-lg bg-raised border border-line"
-            :title="a.quic ? 'QUIC 加密流量（UDP/443，由连接表统计，无域名）' : ''">
-            <img v-if="a.icon && ((a.app && a.app.id) || a.id)" :src="ICON + ((a.app && a.app.id) || a.id) + '.png'" class="w-6 h-6 rounded object-contain" @error="e => e.target.style.visibility = 'hidden'" />
-            <span v-else class="w-6 h-6 rounded bg-surface grid place-items-center text-[10px] text-faint border border-line">{{ a.quic ? '🔒' : (a.name || '?').slice(0, 1) }}</span>
+            :title="a.quic ? 'QUIC 加密流量（UDP/443，由连接表统计，无域名）' : (Object.keys(a.hosts || {}).join('、') + (a.devList && a.devList.length ? '\n访问设备：' + a.devList.join('、') : ''))">
+            <div class="relative w-6 h-6 rounded bg-surface grid place-items-center text-[10px] text-faint border border-line shrink-0">
+              {{ a.quic ? '🔒' : (a.name || '?').slice(0, 1) }}
+              <img v-if="a.icon && (a.iconId || (a.app && a.app.id) || a.id)" :src="ICON + (a.iconId || (a.app && a.app.id) || a.id) + '.png'" class="absolute inset-0 w-full h-full rounded object-contain bg-surface" @error="e => e.target.style.display = 'none'" />
+            </div>
             <span class="text-[12px]">{{ a.name }}</span>
+            <span v-if="!a.app && !a.quic" class="text-[9px] text-faint border border-line rounded px-1">未归类</span>
             <span v-if="a.bytes" class="text-[10px] text-faint tabular-nums">{{ fmtBytes(a.bytes) }}</span>
           </div>
           <div v-if="!visiting.length" class="text-[12px] text-faint">最近 10 分钟没有用户访问</div>
         </div>
-        <div v-if="usingVisits && visitAgg.bgBytes" class="mt-2 text-[11px] text-faint">
-          <span>另有后台流量 {{ fmtBytes(visitAgg.bgBytes) }}（系统心跳 / 联网探测 / 自动更新，已隐藏；QUIC 已在上方单独列出）</span>
+        <div v-if="usingVisits && (visitAgg.bgBytes || unidentBytes)" class="mt-2 text-[11px] text-faint">
+          <span v-if="visitAgg.bgBytes">后台流量 {{ fmtBytes(visitAgg.bgBytes) }}（心跳 / 联网探测 / 遥测，已单独统计）</span>
+          <span v-if="unidentBytes">{{ visitAgg.bgBytes ? ' · ' : '' }}纯 IP 未识别流量 {{ fmtBytes(unidentBytes) }}（无 DNS/域名记录，未强行归类）</span>
         </div>
         </div>
       </div>

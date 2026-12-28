@@ -1,39 +1,42 @@
-// 应用 / 域名识别公共模块
-// 目标：把「域名 → 应用」的判定统一到一处，避免各页面各写一套错误逻辑。
-// 旧实现是「apps 数组顺序首个命中」，共用域名（gtimg.cn、qq.com…）必然错配；
-// 这里改为最长后缀优先，并内置后台/探测流量过滤。
+// 应用 / 域名识别公共模块（与后端 device/root/libmatch.lua 保持完全相同的打分规则）
+// 目标：把「域名 / IP → 应用」的判定统一到一处，并让「正在访问」「应用访问分布」「设备正在访问」共用同一套特征码规则。
+//
+// 规则优先级与后端一致：score = prio * 1000000 + spec
+//   exact  : spec = 100000 + 域名长度
+//   suffix : spec = 域名长度（显式规则 prio 默认 100，TSV domains 列兜底 prio=10）
+//   glob   : spec = 50000 + 非星号字符数
+// 同分按 appId 字典序小者胜。被 drop 规则屏蔽的「应用+域名」组合永不归到该应用。
 
 // 后台心跳、探测、更新、推送类域名：不是用户在"访问"，不进正在访问榜单
 const BG = [
-  'windows.com', 'msftconnecttest.com', 'msftncsi.com', 'wns.windows.com',
+  'msftconnecttest.com', 'msftncsi.com', 'wns.windows.com',
   'ipw.cn', 'icanhazip.com', 'ipify.org', 'ident.me', 'ipinfo.io', 'ip.sb',
   'ipip.net', 'ifconfig.me', 'ip-api.com', 'myip.com', 'checkip.amazonaws.com',
   'whatismyip.akamai.com', 'ip.skk.moe',
   'pool.ntp.org', 'ntp.org', 'time.nist.gov', 'time.windows.com',
-  'time.apple.com', 'time.android.com', 'time1.google.com', 'time.cloudflare.com',
-  'miwifi.com', 'mi.com', 'mistat.xiaomi.com', 'tracking.miui.com',
-  'data.mistat.xiaomi.com', 'sec.xiaomi.com', 'wup.xiaomi.net',
-  'fnnas.com', 'zhenyunpan.com', 'bandaoapi.com', 'dpdns.org',
-  'argotunnel.com', 'trycloudflare.com',
-  'npmjs.org', 'yarnpkg.com', 'pypi.org', 'nodejs.org', 'goproxy.io', 'crates.io',
+  'time.apple.com', 'time.android.com', 'time1.google.com', 'time.google.com', 'time.cloudflare.com',
+  'miwifi.com', 'ota.miui.com', 'update.miui.com', 'mistat.xiaomi.com', 'tracking.miui.com', 'sentry.d.xiaomi.net',
+  'data.mistat.xiaomi.com',
+  'fnnas.com',
   'push.apple.com', 'gateway.push.apple.com', 'courier.push.apple.com',
-  'mtalk.google.com', 'fcm.googleapis.com', 'firebaseinstallations.googleapis.com',
-  'play.googleapis.com', 'android.clients.google.com', 'app-measurement.com',
+  'mtalk.google.com', 'fcm.googleapis.com', 'app-measurement.com',
   'crashlytics.com', 'doubleclick.net', 'googlesyndication.com',
-  'google-analytics.com', 'googletagmanager.com', 'adservice.google.com',
-  'umeng.com', 'cnzz.com', 'beacon.qq.com', 'gdt.qq.com',
-  'adash.m.taobao.com', 'alive.github.com', 'connectivitycheck.gstatic.com',
-  'clients3.google.com', 'captive.apple.com', 'www.msftconnecttest.com',
-  'ctldl.windowsupdate.com', 'settings-win.data.microsoft.com',
-  'v10.events.data.microsoft.com', 'edge.microsoft.com', 'config.edge.skype.com',
-  'optimizationguide-pa.googleapis.com', 'content-autofill.googleapis.com',
-  'clients2.google.com', 'update.googleapis.com', 'safebrowsing.googleapis.com',
-  'accounts.google.com', 'oauthaccountmanager.googleapis.com',
-  'encrypted-tbn0.gstatic.com', 'scone-pa.clients6.google.com',
+  'google-analytics.com', 'googletagmanager.com',
+  'umeng.com', 'umengcloud.com', 'cnzz.com', 'beacon.qq.com', 'gdt.qq.com', 'jpush.cn', 'getui.com', 'igexin.com',
+  'connectivitycheck.gstatic.com', 'connectivitycheck.android.com',
+  'clients3.google.com', 'clients2.google.com', 'captive.apple.com',
+  'ctldl.windowsupdate.com', 'windowsupdate.com',
+  'v10.events.data.microsoft.com',
+  'ocsp.apple.com', 'ocsp2.apple.com', 'ocsp.digicert.com', 'ocsp.godaddy.com', 'ocsp.sectigo.com',
+  'crl3.digicert.com', 'crl.sectigo.com', 'crl.pki.goog',
+  'stun.l.google.com', 'stun1.l.google.com', 'stun.qq.com', 'stun.miwifi.com', 'stun.l.google.com:19302',
+  'zhenyunpan.com', 'init.itunes.apple.com', 'bag.itunes.apple.com', 'windows.com',
+  'cip.cc', 'ip138.com', 'teg.tencent-cloud.net', 'beacon.qq.com', 'ipinfo.io', 'ip-api.com',
 ]
-const BG_RE = /(^|\.)(analytics|telemetry|metrics|tracking|tracker|stats|beacon|log|logs)\.[a-z0-9-]+\./i
+const BG_RE = /(^|\.)(analytics|telemetry|metrics|tracking|tracker)\.[a-z0-9-]+\./i
 const IPV4_RE = /^\d{1,3}(\.\d{1,3}){3}$/
 
+// 前端静态兜底 isBackground（仅在 visits 未给出 aid 时用；后端 visit_collect 已用 libmatch.is_bg 精确过滤并计入 bgBytes）
 export function isBackground(host) {
   if (!host) return true
   const h = String(host).toLowerCase().replace(/\.$/, '')
@@ -57,30 +60,183 @@ export function etld(host) {
   return l2
 }
 
-// 索引：域名 -> 应用。同一域名被多个应用共用时保留 apps 顺序里的第一个（有 domains 更具体的优先）
-export function buildAppIndex(apps) {
-  const map = new Map()
-  const list = Array.isArray(apps) ? apps : []
-  for (const a of list) {
-    for (const d of (a.domains || [])) {
-      const k = String(d).toLowerCase().replace(/^\.+/, '').replace(/\.$/, '')
-      if (!k) continue
-      if (!map.has(k)) map.set(k, a)
-    }
-  }
-  return { map, apps: list }
+function cleanDom(d) {
+  return String(d || '').toLowerCase().trim().replace(/^\*\./, '').replace(/^\.\+/, '').replace(/\.$/, '')
 }
 
-// 最长后缀优先匹配：a.b.c.d 依次尝试 a.b.c.d / b.c.d / c.d / d
+function globToRe(pat) {
+  // 与 libmatch.glob_to_lua 语义一致：* 匹配任意字符（含点号）
+  const esc = pat.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')
+  return new RegExp('^' + esc + '$')
+}
+
+function ipv4ToInt(ip) {
+  const p = String(ip || '').split('.')
+  if (p.length !== 4) return null
+  let n = 0
+  for (let i = 0; i < 4; i++) {
+    const v = Number(p[i])
+    if (!Number.isInteger(v) || v < 0 || v > 255 || (p[i].length > 1 && p[i][0] === '0')) return null
+    n = n * 256 + v
+  }
+  return n
+}
+
+export function buildAppIndex(apps) {
+  const list = Array.isArray(apps) ? apps : []
+  const map = new Map()            // 向后兼容：domain -> app（首个命中）
+  const appById = new Map()        // id -> app
+  const appByKey = new Map()       // 小写 id / pkg / user_<pkg> -> app
+  const byExact = new Map()        // dom -> [{ app, prio, spec }]
+  const bySuffix = new Map()       // suf -> [{ app, prio, spec }]
+  const globs = []
+  const cidrs = []
+
+  const seenSuffix = new Set()     // "appId|dom" 防同一应用同一后缀重复入列
+  const dropSet = new Set()        // "appId|dom"
+  for (const a of list) {
+    const arr = Array.isArray(a.rules) ? a.rules : []
+    for (const r of arr) {
+      if (!Array.isArray(r)) continue
+      if (r[0] === 'drop') dropSet.add(a.id + '|' + cleanDom(r[1]))
+    }
+  }
+  const isDropped = (appId, dom) => dropSet.has(appId + '|' + dom)
+
+  for (const a of list) {
+    if (!a || !a.id) continue
+    if (!appById.has(a.id)) appById.set(a.id, a)
+    for (const k of [a.id, a.pkg, a.pkg ? ('user_' + a.pkg) : '']) {
+      if (k) {
+        const lk = String(k).toLowerCase()
+        if (!appByKey.has(lk)) appByKey.set(lk, a)
+      }
+    }
+    for (const d0 of (a.domains || [])) {
+      const d = cleanDom(d0)
+      if (!d || isDropped(a.id, d)) continue
+      if (!map.has(d)) map.set(d, a)
+      const sk = a.id + '|' + d
+      if (!seenSuffix.has(sk)) {
+        seenSuffix.add(sk)
+        if (!bySuffix.has(d)) bySuffix.set(d, [])
+        bySuffix.get(d).push({ app: a, prio: 10, spec: d.length })
+      }
+    }
+  }
+
+  // 显式规则最后加（可覆盖 prio=10 的兜底项，同一 app+suffix 只留最高 prio）
+  const exactRules = []
+  const suffixRules = []
+  for (const a of list) {
+    if (!a || !a.id) continue
+    for (const r of (Array.isArray(a.rules) ? a.rules : [])) {
+      if (!Array.isArray(r)) continue
+      const kind = r[0], val = String(r[1] || ''), prio = Number(r[2]) || 100
+      if (kind === 'exact') {
+        const d = cleanDom(val)
+        if (d && !isDropped(a.id, d)) exactRules.push({ app: a, prio, spec: 100000 + d.length, d, explicit: true })
+      } else if (kind === 'suffix') {
+        const d = cleanDom(val)
+        if (d && !isDropped(a.id, d)) suffixRules.push({ app: a, prio, spec: d.length, d })
+      } else if (kind === 'glob') {
+        const pat = val.toLowerCase()
+        if (pat) globs.push({ app: a, prio, spec: 50000 + pat.replace(/\*/g, '').length, re: globToRe(pat) })
+      } else if (kind === 'cidr') {
+        const m = val.match(/^([0-9.]+)\/(\d+)$/)
+        if (m) {
+          const bits = Number(m[2])
+          const n = ipv4ToInt(m[1])
+          if (n !== null && bits >= 1 && bits <= 32) {
+            const div = Math.pow(2, 32 - bits)
+            cidrs.push({ app: a, prio, bits, div, net: Math.floor(n / div) })
+          }
+        }
+      }
+    }
+  }
+  // 用显式 suffix 规则替换掉同 app+suffix 的 prio=10 兜底
+  for (const r of suffixRules) {
+    const sk = r.app.id + '|' + r.d
+    const arr = bySuffix.get(r.d) || []
+    const idx = arr.findIndex(x => x.app.id === r.app.id)
+    if (idx >= 0) { if (r.prio >= arr[idx].prio) arr[idx] = r }
+    else arr.push(r)
+    bySuffix.set(r.d, arr)
+  }
+  for (const r of exactRules) {
+    if (!byExact.has(r.d)) byExact.set(r.d, [])
+    byExact.get(r.d).push(r)
+  }
+  const sortRule = (x, y) => (y.prio - x.prio) || (y.spec - x.spec) || (x.app.id < y.app.id ? -1 : (x.app.id > y.app.id ? 1 : 0))
+  for (const arr of bySuffix.values()) arr.sort(sortRule)
+  for (const arr of byExact.values()) arr.sort(sortRule)
+  globs.sort(sortRule)
+  cidrs.sort((a, b) => (b.prio - a.prio) || (b.bits - a.bits) || (a.app.id < b.app.id ? -1 : 1))
+
+  return { map, apps: list, appById, appByKey, byExact, bySuffix, globs, cidrs }
+}
+
+export function appOfId(index, idOrPkg) {
+  if (!index || !idOrPkg) return null
+  const s = String(idOrPkg)
+  return index.appById.get(s) || index.appByKey.get(s.toLowerCase()) || null
+}
+
+// 与后端 libmatch.match_host 完全一致的三段匹配：exact -> suffix -> glob，score = prio*1e6 + spec
 export function appOfHost(index, host) {
-  if (!index || !index.map || !host) return null
-  const h = String(host).toLowerCase().replace(/\.$/, '')
+  if (!index || !host) return null
+  const h = String(host).toLowerCase().trim().replace(/\.$/, '')
+  if (!h) return null
+  let bestApp = null, bestScore = -1, bestId = ''
+  const consider = (app, prio, spec) => {
+    const score = prio * 1000000 + spec
+    if (score > bestScore || (score === bestScore && (bestId === '' || app.id < bestId))) {
+      bestApp = app; bestScore = score; bestId = app.id
+    }
+  }
+  const ex = index.byExact.get(h)
+  if (ex) for (const r of ex) consider(r.app, r.prio, r.spec)
+
   const parts = h.split('.')
   for (let i = 0; i < parts.length - 1; i++) {
-    const hit = index.map.get(parts.slice(i).join('.'))
-    if (hit) return hit
+    const suf = parts.slice(i).join('.')
+    const arr = index.bySuffix.get(suf)
+    if (arr) for (const r of arr) consider(r.app, r.prio, r.spec)
+  }
+
+  for (const g of index.globs) {
+    if (g.prio * 1000000 + g.spec < bestScore) break
+    if (g.re.test(h)) consider(g.app, g.prio, g.spec)
+  }
+  if (bestApp) return bestApp
+  // 兼容没有 bySuffix 的旧缓存
+  if (index.map && index.map.size && !index.bySuffix) {
+    for (let i = 0; i < parts.length - 1; i++) {
+      const hit = index.map.get(parts.slice(i).join('.'))
+      if (hit) return hit
+    }
   }
   return null
+}
+
+export function appOfIp(index, ip) {
+  if (!index || !index.cidrs || !ip) return null
+  const n = ipv4ToInt(ip)
+  if (n === null) return null
+  for (const c of index.cidrs) {
+    if (Math.floor(n / c.div) === c.net) return c.app
+  }
+  return null
+}
+
+// visits rows: [src, host, bytes, last, n, aid]；dns: [cip, host, count, last, aid]（第 5 位有 aid 时直接用后端权威判定）
+export function appOfVisitRow(index, host, aid) {
+  if (aid) {
+    const a = appOfId(index, aid)
+    if (a) return a
+  }
+  return appOfHost(index, host) || appOfIp(index, host)
 }
 
 export function fmtBytes(n) {

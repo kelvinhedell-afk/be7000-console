@@ -22,7 +22,7 @@ case "$ID" in
 esac
 mkdir -p "$ICONS" 2>/dev/null
 
-PH_MD5=" b8a0bf372c762e966cc99ede8682bc71 95ac6da14da2b32a759491d0197c8181 "
+PH_MD5=" b8a0bf372c762e966cc99ede8682bc71 95ac6da14da2b32a759491d0197c8181 1b265873a6a11a032d79de1ae1ff08ff 2e20b3ff01cb18afc204b0d684b3d424 a981eac16aa5313d252c39c641526845 "
 is_ph() {
   [ -f "$1" ] || return 1
   m=$(md5sum "$1" 2>/dev/null | cut -d' ' -f1)
@@ -88,6 +88,11 @@ fi
 NAME=$(awk -F'|' -v id="$ID" '$1==id && $2!=""{print $2; exit}' "$APPS" "$CUSTOM" 2>/dev/null)
 PKG=$(awk -F'|' -v id="$ID" '$1==id && $3!=""{print $3; exit}' "$APPS" "$CUSTOM" 2>/dev/null)
 DOM=$(awk -F'|' -v id="$ID" '$1==id && $5!=""{print $5; exit}' "$APPS" "$CUSTOM" 2>/dev/null | cut -d',' -f1)
+case "$ID" in
+  svc_*)
+    [ -z "$NAME" ] && NAME=$(awk -F'|' -v id="$ID" '$1=="@app" && $2==id{print $3; exit}' "$MON/app_domains.tsv" 2>/dev/null)
+    ;;
+esac
 [ -z "$NAME" ] && exit 3
 
 MPORT=$(awk -F'[:[:space:]]+' '/^[[:space:]]*mixed-port:/ {print $2; exit}' /data/ShellCrash/config.yaml 2>/dev/null)
@@ -167,6 +172,7 @@ fi
 
 # 2) 包名查不到商店（或下架，如 cnBeta、拉勾）→ iTunes 严格同名匹配（代理优先直连兜底，CN 无结果再查 US）
 it_search() {
+  case "$ID" in svc_*) return 1 ;; esac
   it_country="$1"
   it_px="$2"
   it_bundle="$3"
@@ -203,8 +209,20 @@ done
 # App 条目绝不能用公司官网 favicon 冒充（米哈游官网 favicon 既不是原神也不是崩坏3）
 IS_SITE=0
 case "$ID" in site_*) IS_SITE=1 ;; esac
+# svc_* 服务卡先跳过包名/iTunes 搜索，直接用专属官网 favicon（在下方第 3 段处理）
+case "$ID" in svc_*)
+  IS_SITE=1
+  if [ -z "$DOM" ] && [ -f "$MON/app_domains.tsv" ]; then
+    DOM=$(awk -F'|' -v id="$ID" '$1==id && ($2=="suffix" || $2=="exact") { d=tolower($3); sub(/^\*\./, "", d); print d; exit }' "$MON/app_domains.tsv" 2>/dev/null)
+  fi
+  ;;
+esac
 case "$PKG" in *.*/*) ;; *.com|*.cn|*.net|*.org) IS_SITE=1 ;; esac
 if [ "$IS_SITE" = "0" ]; then exit 1; fi
+if [ -z "$DOM" ] && [ -f "$MON/app_domains.tsv" ]; then
+  # svc_* 网络服务卡片：按优先级取该服务自己的主域名作 favicon 来源（绝不借其它 App 图标）
+  DOM=$(awk -F'|' -v id="$ID" '$1==id && ($2=="suffix" || $2=="exact") && $4+0 > b { b=$4+0; d=tolower($3) } END { sub(/^\*\./, "", d); print d }' "$MON/app_domains.tsv" 2>/dev/null)
+fi
 if [ -n "$DOM" ]; then
   case "$DOM" in *[!A-Za-z0-9.-]*) DOM="" ;; esac
 fi
@@ -232,6 +250,10 @@ if [ -n "$DOM" ]; then
   fi
   # 3b 常规 apple-touch-icon.png
   if dl_icon "https://$DOM/apple-touch-icon.png" "$TMP.icon" 800; then
+    save_ok fav && exit 0
+  fi
+  # 3b2 官网图标优先直连再抓一次（国内站点走代理常被重定向到验证码页）
+  if dl_icon "https://$DOM/favicon.ico" "$TMP.icon" 400; then
     save_ok fav && exit 0
   fi
   # 3c Google s2（只在非默认地球占位图时接受）

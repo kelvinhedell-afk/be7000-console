@@ -114,12 +114,14 @@ if [ "$action" = "import" ]; then
     cat="$icate"
     [ -z "$cat" ] && cat="$dcat"
     case "$cat" in
-      游戏|视频|音乐|聊天|金融|购物|下载|招聘|生活|教育|阅读|工具|常用网站|AI) ;;
+      游戏|视频|音乐|聊天|金融|购物|下载|招聘|生活|教育|阅读|工具|常用网站|AI|网络服务|智能家居|办公协作) ;;
       *) cat="工具" ;;
     esac
     nm=$(json_esc "$name")
     cid="user_$pkg"
-    printf '%s|%s|%s|%s|\n' "$cid" "$nm" "$pkg" "$cat" >> "$NIMP"
+    # 自动从 app_domains.tsv 补齐该包名的 suffix 域名特征（第 5 列），让新导入应用立即参与域名识别
+    ddoms=$(awk -F'|' -v p="$pkg" '$1==p && $2=="suffix" { d=tolower($3); sub(/^\*\./, "", d); if (d != "" && !seen[d]++) o = (o == "" ? "" : o ",") d } END { printf "%s", o }' /data/monitor/app_domains.tsv 2>/dev/null)
+    printf '%s|%s|%s|%s|%s\n' "$cid" "$nm" "$pkg" "$cat" "$ddoms" >> "$NIMP"
     okicon=0
     if [ -n "$icon" ]; then
       case "$icon" in

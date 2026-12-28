@@ -79,12 +79,17 @@ if [ "$action" = "add" ]; then
   doms=$(pdec domains | awk '{ gsub(/[^A-Za-z0-9.,_-]/, ""); printf "%s", $0 }' | cut -c1-512)
   doms=$(printf '%s' "$doms" | awk -F',' '{ o=""; for(i=1;i<=NF;i++){ if ($i != "" && $i ~ /\./ && $i !~ /^\./ && $i !~ /\.$/) { o = (o=="" ? "" : o ",") $i } } printf "%s", o }')
   [ -z "$cat" ] && cat="自定义"
+  # 若未填域名但填了包名，自动从 app_domains.tsv 精确规则里补齐
+  if [ -z "$doms" ] && [ -n "$pkg" ] && [ -f /data/monitor/app_domains.tsv ]; then
+    doms=$(awk -F'|' -v p="$pkg" '$1==p && $2=="suffix" {print tolower($3)}' /data/monitor/app_domains.tsv | awk 'NR<=20 {o=(o==""?"":o",")$0} END{printf "%s",o}')
+  fi
   if [ -z "$name" ] || [ -z "$doms" ]; then
     printf '{"ok":false,"msg":"name and valid domains required"}'
     exit 0
   fi
   id="user_$(date +%s)_$$"
   printf '%s|%s|%s|%s|%s\n' "$id" "$name" "$pkg" "$cat" "$doms" >> "$CUSTOM"
+  sh /data/monitor/domain_rules_sync.sh >/dev/null 2>&1
   printf '{"ok":true,"id":"%s"}' "$id"
   exit 0
 fi
@@ -99,6 +104,7 @@ if [ "$action" = "del" ]; then
     cat "$TMPF" > "$CUSTOM" 2>/dev/null
   fi
   rm -f "$TMPF"
+  sh /data/monitor/domain_rules_sync.sh >/dev/null 2>&1
   printf '{"ok":true}'
   exit 0
 fi
@@ -110,7 +116,7 @@ if [ "$action" = "setcat" ]; then
     ""|*[!A-Za-z0-9_.-]*) printf '{"ok":false,"msg":"invalid id"}'; exit 0 ;;
   esac
   case "$cat" in
-    游戏|视频|音乐|聊天|金融|购物|下载|招聘|生活|教育|阅读|工具|常用网站|AI) ;;
+    游戏|视频|音乐|聊天|金融|购物|下载|招聘|生活|教育|阅读|工具|常用网站|AI|网络服务|智能家居|办公协作) ;;
     *) printf '{"ok":false,"msg":"invalid cat"}'; exit 0 ;;
   esac
   # 确定该 id 所在表并原子更新其第 4 列
@@ -135,47 +141,56 @@ if [ "$action" = "setcat" ]; then
   exit 0
 fi
 
-# 输出前按 pkg（或 id）合并去重，同一 App 绝不出现两张卡片（防止出现两套分类/图标互相打架）
-awk -F'|' -v b="$BUILTIN" '
-function jesc(s) {
-  gsub(/[[:cntrl:]]/, " ", s)
-  gsub(/\\/, "\\\\", s)
-  gsub(/"/, "\\\"", s)
-  return s
-}
-$1 == "" { next }
-{
-  id = $1
-  pk = tolower($3)
-  if (pk != "") k = "p:" pk; else k = "i:" id
-  if (!(k in seen)) {
-    seen[k] = 1
-    ord[++cnt] = k
-    kid[k] = id; kname[k] = $2; kpkg[k] = $3; kcat[k] = ($4 != "" ? $4 : "工具")
-    if (FILENAME == b) kbi[k] = "true"; else kbi[k] = "false"
-  }
-  # 后出现的重复条目若带 domains，合并进已保留的条目（域名覆盖不丢）
-  m = split($5, ds, ",")
-  for (j = 1; j <= m; j++) {
-    d = ds[j]
-    gsub(/^[ \t]+|[ \t]+$/, "", d)
-    if (d == "") continue
-    dk = k SUBSEP d
-    if (!(dk in dseen)) {
-      dseen[dk] = 1
-      psep = ""
-      if (kdoms[k] != "") psep = ","
-      kdoms[k] = kdoms[k] psep "\"" jesc(d) "\""
+if [ "$action" = "setdom" ]; then
+  # 修改某个应用绑定的域名规则（逗号分隔），同步到对应 TSV 行第 5 列并立即重载策略
+  target_id=$(urldecode "$(param id)")
+  newdoms=$(urldecode "$(param domains)" | awk '{
+    gsub(/[|"`\\]/, ""); gsub(/[[:cntrl:]]/, " ");
+    n = split(tolower($0), a, ","); o = "";
+    for (i = 1; i <= n; i++) {
+      d = a[i]; gsub(/^[ \t]+|[ \t]+$/, "", d); sub(/^\*\./, "", d); sub(/\.+$/, "", d); sub(/^\.+/, "", d);
+      if (d != "" && d ~ /^[a-z0-9._-]+\.[a-z0-9-]+$/ && length(d) < 100) {
+        if (index("," o ",", "," d ",") == 0) o = (o == "" ? "" : o ",") d;
+      }
     }
+    printf "%s", o
+  }')
+  case "$target_id" in *[!A-Za-z0-9_.-]*|"") printf '{"ok":false,"msg":"invalid id"}'; exit 0 ;; esac
+  python_free_upd() {
+    f="$1"
+    [ -f "$f" ] || return 0
+    T="/tmp/sd.$$"
+    awk -F'|' -v OFS='|' -v tid="$target_id" -v nd="$newdoms" '
+      NF >= 4 && ($1 == tid || $3 == tid) { $5 = nd; changed = 1 }
+      { line = $1 "|" $2 "|" $3 "|" $4 "|" ($5 == "" ? "" : $5); for (i = 6; i <= NF; i++) line = line "|" $i; if (NF < 4) line = $0; print line }
+    ' "$f" > "$T" && cat "$T" > "$f"
+    rm -f "$T"
   }
-}
-END {
-  printf "["
-  for (i = 1; i <= cnt; i++) {
-    k = ord[i]
-    if (i > 1) printf ","
-    printf "{\"id\":\"%s\",\"name\":\"%s\",\"pkg\":\"%s\",\"cat\":\"%s\",\"domains\":[%s],\"builtin\":%s}", \
-      jesc(kid[k]), jesc(kname[k]), jesc(kpkg[k]), jesc(kcat[k]), kdoms[k], kbi[k]
-  }
-  printf "]\n"
-}' "$BUILTIN" "$CUSTOM"
+  # 仅改真正属于用户自定义的行或指定 id 的行（apps.tsv 为系统内置行，只有显式修改该行 id 时才写）
+  found=0
+  if grep -q "^$target_id|" "$CUSTOM" 2>/dev/null || awk -F'|' -v t="$target_id" '$3==t{f=1} END{exit !f}' "$CUSTOM" 2>/dev/null; then
+    f="$CUSTOM"
+    T="/tmp/sd.$$"
+    awk -F'|' -v tid="$target_id" -v nd="$newdoms" '
+      $1 == tid || $3 == tid { $5 = nd }
+      { line = $1 "|" $2 "|" $3 "|" $4 "|" $5; for (i = 6; i <= NF; i++) line = line "|" $i; print line }
+    ' "$f" > "$T" && cat "$T" > "$f" && rm -f "$T"
+    found=1
+  elif awk -F'|' -v t="$target_id" '$1==t{f=1} END{exit !f}' "$BUILTIN" 2>/dev/null; then
+    # 内置行修改写到 custom 覆盖文件不合适（会新增重复 id）；直接更新内置行第 5 列 + lib_overrides 保护
+    f="$BUILTIN"
+    T="/tmp/sd.$$"
+    awk -F'|' -v tid="$target_id" -v nd="$newdoms" '
+      $1 == tid { $5 = nd }
+      { line = $1 "|" $2 "|" $3 "|" $4 "|" $5; for (i = 6; i <= NF; i++) line = line "|" $i; print line }
+    ' "$f" > "$T" && cat "$T" > "$f" && rm -f "$T"
+    found=1
+  fi
+  sh /data/monitor/domain_rules_sync.sh >/dev/null 2>&1
+  sh /data/monitor/policy.sh apply >/dev/null 2>&1
+  printf '{"ok":true,"found":%s,"domains":"%s"}' "$found" "$newdoms"
+  exit 0
+fi
+
+# 列表输出交给 apps_list.lua：按包名合并去重 + 挂载 app_domains.tsv 精确规则 + @app 补充服务卡片
+MON_DIR=/data/monitor lua /data/monitor/apps_list.lua

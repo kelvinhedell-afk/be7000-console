@@ -313,7 +313,7 @@ token 抄错，或复制时带了空格。`notify.conf` 里 `TOKEN=` 后面直�
 
 1. **应用库没加载到** → 页面退化成显示裸域名，图标也缺。DevTools Network 里看 `/apps` 是不是 6–12 秒才超时；如果是，见下一节「首屏卡 6–12 秒」。
 2. **数据源仍是 DNS 日志** → 榜单被 `6.ipw.cn` 这类探测域名刷满，真实访问挤不进前 200 条。确认 `curl 'http://IP:9002/cgi-bin/visits?k=<token>'` 返回 `{"ok":true,…}`。
-3. **应用识别用了「首个命中」而不是最长后缀** → 共用域名（`qq.com`、`google.com`、`gtimg.cn`）归错。检查是否已改用 `webui/src/apps.js` 的 `appOfHost`。
+3. **应用识别错用「首个命中」或归属规则不一致** → 共用域名（`qq.com`、`google.com`、`gtimg.cn`）归错。现在统一走 `app_domains.tsv`（优先级 + 最长后缀 + `drop` 摘除错位域）与 `libmatch.lua` / `apps.js` 同一套匹配器，`/cgi-bin/visits` 直接输出每行 `aid`。
 
 ### 首屏卡 6–12 秒、图标时有时无、数据是旧的
 
@@ -328,7 +328,7 @@ token 抄错，或复制时带了空格。`notify.conf` 里 `TOKEN=` 后面直�
 
 ### 「活跃域名」里全是 ipw.cn / icanhazip / api.miwifi.com
 
-家里有设备在跑 IPv6 DDNS 探测或联网检测，几百次心跳把真实访问挤掉了。现在这些域名被 `isBackground()` 识别并折叠成一行「另有后台流量 x MB（已隐藏）」。如果还有新的噪声域名，往 `webui/src/apps.js` 的 `isBackground` 里加一条。
+家里有设备在跑 IPv6 DDNS 探测或联网检测，几百次心跳把真实访问挤掉了。现在这些域名被 `isBackground()` 识别并折叠成一行「另有后台流量 x MB（已隐藏）」。如果还有新的噪声域名，往 `device/root/app_domains.tsv` 加一行 `@bg|域名`，并同步在 `webui/src/apps.js` 的 `BG` 数组里加上同名后缀（`libmatch.lua` 也会自动读取 `@bg`）。
 
 ### 状态条永远停在「数据加载中…」
 

@@ -15,9 +15,9 @@ fi
 /data/monitor/ctmon.sh 2>/dev/null
 /data/monitor/acct.sh 2>/dev/null
 /data/monitor/policy.sh 2>/dev/null
-
-D=@USB@/mi_docker/docker-binaries/docker
-[ -x "$D" ] || exit 0
+if [ -x /data/monitor/domain_rules_sync.sh ]; then
+    /data/monitor/domain_rules_sync.sh 2>/dev/null | grep -q '^synced:' && /data/monitor/policy.sh 2>/dev/null
+fi
 
 # 磁盘守门/资产软链/备份与 NAS 补跑在容器离线时也要继续执行（放到容器检查之前）
 run_storage_and_backup_guards() {
@@ -93,14 +93,22 @@ run_storage_and_backup_guards() {
   fi
 }
 
+D=@USB@/mi_docker/docker-binaries/docker
+if [ ! -x "$D" ]; then
+    for cand in /mnt/usb-*/mi_docker/docker-binaries/docker; do
+        [ -x "$cand" ] && { D="$cand"; break; }
+    done
+fi
+run_storage_and_backup_guards
+[ -x "$D" ] || exit 0
+
 if ! "$D" ps --format '{{.Names}}' 2>/dev/null | grep -qx simple-docker; then
-    run_storage_and_backup_guards
     exit 0
 fi
 
 # --- 注入脚本同步：按内容 md5 比对，内容更新也会下发（旧版只补缺失文件，改了脚本永远不进容器） ---
-JS_FILES="monitor.js compose.js console.js behavior.js theme.js dashboard.js clash.js pagehost.js coui.js ghmirror.js"
-C_MD5=$("$D" exec simple-docker sh -c 'cd /app/SimpleDocker/static && md5sum monitor.js compose.js console.js behavior.js theme.js dashboard.js clash.js pagehost.js coui.js ghmirror.js 2>/dev/null' 2>/dev/null)
+JS_FILES="monitor.js compose.js console.js behavior.js theme.js dashboard.js clash.js pagehost.js coui.js ghmirror.js sider.js"
+C_MD5=$("$D" exec simple-docker sh -c 'cd /app/SimpleDocker/static && md5sum monitor.js compose.js console.js behavior.js theme.js dashboard.js clash.js pagehost.js coui.js ghmirror.js sider.js 2>/dev/null' 2>/dev/null)
 for f in $JS_FILES; do
     [ -f "/data/monitor/$f" ] || continue
     want=$(md5sum "/data/monitor/$f" 2>/dev/null | cut -d' ' -f1)
@@ -157,5 +165,3 @@ if [ -f /data/monitor/icon_auto ]; then
         done
     fi
 fi
-
-run_storage_and_backup_guards

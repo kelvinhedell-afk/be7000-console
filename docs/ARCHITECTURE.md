@@ -55,6 +55,10 @@ Rust 渐进迁移及当前 `metrics` 试点见 [RUST_MIGRATION.md](RUST_MIGRATIO
 ├─ *.sh                 守护/采集/备份脚本（22 个）
 ├─ *.js                 注入面板的扩展脚本（10 个）
 ├─ *.tsv / *.json       数据表（应用目录、镜像源、设备名）
+│   └─ app_domains.tsv  域名识别规则单一事实源（suffix/exact/drop/cidr/@bg/@app 服务卡）
+├─ libmatch.lua         域名/IP/后台识别匹配器（与前端 apps.js 同规则同源）
+├─ visit_collect.lua    「正在访问」三源归因采集（Clash + conntrack + AdGuard DNS 反查）
+├─ domain_rules_sync.sh 把 app_domains.tsv 同步进 apps.tsv/custom-apps.tsv 第 5 列（供策略封禁与账本）
 ├─ nas.conf notify.conf 配置（600）
 ├─ .selftest_auth       自检用的面板凭据（600）
 ├─ acct/                流量账本（会自动裁剪，保 14/30 天）
