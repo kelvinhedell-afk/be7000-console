@@ -170,6 +170,7 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 | 「设置备注」返回 `invalid mac` | `remark` CGI 只在 `QUERY_STRING` 为空时才读 POST body；但前端 `cgiFetch` 会把 `?k=...&t=...` 放 query，导致 body 里的 `mac` 永远读不到 | POST 参数解析必须**同时合并 body 和 query**（body 优先） |
 | 删除一个自定义应用，结果全没了 | `grep -v "^$id|"` 未转义正则，`id=user_*` 被当成 `user` 后跟任意个 `_` | 删除 id 先过白名单 `case "$id" in user_[A-Za-z0-9_-]*)`（且拒绝其它正则元字符） |
 | 用 PowerShell 5.1 跑测试/部署脚本乱码或报「缺少字符串终止符」 | PS 5.1 把**无 BOM 的 UTF-8 `.ps1` 当 GBK 读**，中文字面量解码成乱码甚至含 `'` 破坏语法；`-Cmd "..."` 里的 `$(date ...)` 和 `>` 会被本地 PowerShell 先执行/重定向 | `.ps1` 里不写中文字面量（用 `[char[]](0x...)` 构造），中文内容比对用 base64；设备 shell 一律写 `.sh` 文件用 `_console.ps1 -File` 跑 |
+| 恢复重建容器后 `docker run` 报端口错 / 恢复中途 OOM | 旧 `run-*.sh` 端口模板写死 `$p` 未绑定变量（展开成 `-p 9001:`）；`restore.sh` 把整包 `p-images` 解进 `/tmp`（tmpfs 吃光 ~180 MB 内存） | `backup.sh` 用 `{{range $p, $v := ...}}` 正确绑定端口（`host` 网络不加 `-p`）；恢复在 U 盘逐镜像展开→`docker load`→立即删除 |
 
 ---
 
