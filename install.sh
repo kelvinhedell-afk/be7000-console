@@ -9,7 +9,7 @@
 #          sh install.sh --usb /mnt/usb-xxxx --lan 192.168.31 -y
 #
 #  设计原则：
-#   1. 只往三处写：/data（持久分区）、/etc/crontabs/root（计划任务）、/etc/rc.local（自启）
+#   1. 只往这三处写：/data（持久分区）、/etc/crontabs/root（UBIFS 持久）、/etc/rc.local（ramfs，仅当次运行期有效）
 #   2. 幂等：重复执行不会重复追加 cron、不会覆盖你已改过的 nas.conf / notify.conf
 #   3. 可回滚：uninstall.sh 删干净
 # ============================================================================
@@ -369,8 +369,10 @@ add_cron "10 6 * * * $MONITOR/selftest.sh"         "monitor/selftest.sh"
 add_cron "*/15 * * * * $MONITOR/miot.sh 4"         "monitor/miot.sh"
 add_cron "35 3 * * * $MONITOR/backup.sh run"       "monitor/backup.sh"
 if [ "$DRY" = 0 ] && [ "$SANDBOX" = 0 ]; then
-	/etc/init.d/cron reload 2>/dev/null || { killall -HUP crond 2>/dev/null; }
-	note "已写入 $CRON 并重载 crond"
+	# 本机 BusyBox crond 收到 SIGHUP 会退出，绝不能用 kill -HUP；统一走 init.d restart + crond_guard
+	/etc/init.d/cron restart >/dev/null 2>&1 || /etc/init.d/cron reload >/dev/null 2>&1
+	[ -x "$MONITOR/crond_guard.sh" ] && "$MONITOR/crond_guard.sh" --force
+	note "已写入 $CRON 并重启 crond（含 procd respawn 守卫）"
 elif [ "$SANDBOX" = 1 ]; then
 	note "沙箱模式：跳过 crond 重载（cron 行已写入 $CRON）"
 fi

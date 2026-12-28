@@ -29,13 +29,15 @@ printf '\r\n'
 POL=/data/monitor/policies.tsv
 touch "$POL" 2>/dev/null
 
+umask 077
 body=""
-if [ "$REQUEST_METHOD" = "POST" ]; then body=$(cat); fi
-param() {
-  v=$(printf '%s' "$body" | sed -n "s/.*$1=\([^&]*\).*/\1/p")
-  [ -z "$v" ] && v=$(printf '%s' "$QUERY_STRING" | sed -n "s/.*$1=\([^&]*\).*/\1/p")
-  printf '%s' "$v"
-}
+if [ "$REQUEST_METHOD" = "POST" ]; then
+  len=${CONTENT_LENGTH:-0}
+  case "$len" in ""|*[!0-9]*) len=0 ;; esac
+  [ "$len" -gt 32768 ] && len=32768
+  [ "$len" -gt 0 ] && body=$(dd bs=4096 count=8 2>/dev/null | tr '\000-\037' ' ')
+fi
+
 urldecode() {
   printf '%s' "$1" | awk '{
     out = ""
@@ -44,53 +46,149 @@ urldecode() {
       c = substr($0, i, 1)
       if (c == "%") {
         h = toupper(substr($0, i + 1, 2))
-        v = index("0123456789ABCDEF", substr(h, 1, 1)) - 1
-        w = index("0123456789ABCDEF", substr(h, 2, 1)) - 1
-        out = out sprintf("%c", v * 16 + w)
-        i += 2
+        hi = index("0123456789ABCDEF", substr(h, 1, 1)) - 1
+        lo = index("0123456789ABCDEF", substr(h, 2, 1)) - 1
+        if (hi >= 0 && lo >= 0 && substr(h,1,2) != "") {
+          out = out sprintf("%c", hi * 16 + lo); i += 2
+        } else { out = out c }
       } else if (c == "+") { out = out " " } else { out = out c }
     }
     printf "%s", out
   }'
 }
 
+# 锚定参数名 + 只解码一次（body 与 query 都支持）
+raw_param() {
+  k=$1
+  v=$(printf '%s' "$body" | tr '&' '\n' | sed -n "s/^$k=//p" | head -1)
+  [ -z "$v" ] && v=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n "s/^$k=//p" | head -1)
+  printf '%s' "$v"
+}
+param() { urldecode "$(raw_param "$1")"; }
+
+clean_field() { printf '%s' "$1" | awk '{ gsub(/[|\r\n\t]/, ""); gsub(/ /, ""); printf "%s", $0 }'; }
+
+valid_ipv4() {
+  printf '%s\n' "$1" | awk -F. 'NF != 4 { exit 1 } { for (i = 1; i <= 4; i++) if ($i !~ /^[0-9]+$/ || length($i) > 3 || $i + 0 > 255 || (length($i) > 1 && substr($i, 1, 1) == "0")) exit 1 }' 2>/dev/null
+}
+
+validate_users() {
+  raw=$1
+  [ -z "$raw" ] && { printf ''; return 0; }
+  if [ "$raw" = "ALL" ]; then printf 'ALL'; return 0; fi
+  out=""
+  for u in $(printf '%s' "$raw" | tr ',' ' '); do
+    if valid_ipv4 "$u"; then
+      out="${out:+$out,}$u"
+    elif [ "$u" = "ALL" ]; then
+      printf 'ALL'; return 0
+    fi
+  done
+  printf '%s' "$out"
+}
+
+validate_windows() {
+  w=$1
+  [ -z "$w" ] && { printf ''; return 0; }
+  out=""
+  for seg in $(printf '%s' "$w" | tr ';' ' '); do
+    case "$seg" in
+      [0-9][0-9]:[0-9][0-9]-[0-9][0-9]:[0-9][0-9]|[0-9]:[0-9][0-9]-[0-9]:[0-9][0-9]|[0-9][0-9]:[0-9][0-9]-[0-9]:[0-9][0-9]|[0-9]:[0-9][0-9]-[0-9][0-9]:[0-9][0-9])
+        sh_h=${seg%%:*}; sh_h=${sh_h#0}; [ -z "$sh_h" ] && sh_h=0
+        rest=${seg#*-}; sh_h2=${rest%%:*}; sh_h2=${sh_h2#0}; [ -z "$sh_h2" ] && sh_h2=0
+        if [ "$sh_h" -gt 23 ]; then continue; fi
+        if [ "$sh_h2" -gt 24 ]; then continue; fi
+        out="${out:+$out;}$seg"
+        ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+validate_days() {
+  d=$1
+  case "$d" in ""|ALL) printf 'ALL'; return 0 ;; esac
+  out=""
+  for x in $(printf '%s' "$d" | tr ',' ' '); do
+    case "$x" in 7) x=0 ;; esac
+    case "$x" in [0-6]) out="${out:+$out,}$x" ;; esac
+  done
+  if [ -z "$out" ]; then printf 'ALL'; else printf '%s' "$out"; fi
+}
+
+save_lock() {
+  if ! mkdir /tmp/.policy-cgi.lock 2>/dev/null; then
+    rm -rf /tmp/.policy-cgi.lock 2>/dev/null
+    mkdir /tmp/.policy-cgi.lock 2>/dev/null || return 1
+  fi
+  TMP="/tmp/pol.$$"
+  trap 'rm -f "$TMP"; rm -rf /tmp/.policy-cgi.lock' EXIT
+  trap 'rm -f "$TMP"; rm -rf /tmp/.policy-cgi.lock; exit 1' HUP INT TERM
+}
+
 action=$(param action)
-if [ "$action" = "save" ]; then
-  id=$(param id)
-  case "$id" in ""|*[!a-zA-Z0-9_-]*) id="p$(date +%s)" ;; esac
-  name=$(urldecode "$(param name)" | tr -d '|')
-  users=$(urldecode "$(param users)" | tr -d '| ')
-  apps=$(urldecode "$(param apps)" | tr -d '| ')
-  sites=$(urldecode "$(param sites)" | tr -d '| ')
-  windows=$(urldecode "$(param windows)" | tr -d '| ')
-  days=$(urldecode "$(param days)" | tr -d '| ')
-  ptype=$(param type)
-  [ -z "$ptype" ] && ptype="app"
-  [ -z "$name" ] && { printf '{"ok":false,"msg":"name required"}'; exit 0; }
-  grep -v "^$id|" "$POL" > /tmp/pol.tmp 2>/dev/null
-  printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$id" "$name" "$users" "$apps" "$sites" "$windows" "$days" "$ptype" >> /tmp/pol.tmp
-  cat /tmp/pol.tmp > "$POL"
-  rm -f /tmp/pol.tmp
-  /data/monitor/policy.sh
-  printf '{"ok":true,"id":"%s"}' "$id"
-  exit 0
-fi
-if [ "$action" = "del" ]; then
-  id=$(param id)
-  grep -v "^$id|" "$POL" > /tmp/pol.tmp 2>/dev/null
-  cat /tmp/pol.tmp > "$POL" 2>/dev/null
-  rm -f /tmp/pol.tmp
-  /data/monitor/policy.sh
-  printf '{"ok":true}'
-  exit 0
-fi
+case "$action" in
+  save)
+    id=$(clean_field "$(param id)")
+    case "$id" in ""|*[!a-zA-Z0-9_-]*) id="p$(date +%s)$$" ;; esac
+    name=$(param name | tr -d '|\r\n\t' | cut -c1-60 | sed 's/^ *//; s/ *$//')
+    users=$(validate_users "$(clean_field "$(param users)")")
+    apps=$(clean_field "$(param apps)" | tr -cd 'A-Za-z0-9._,-' | cut -c1-1000)
+    sites=$(clean_field "$(param sites)" | tr -cd 'A-Za-z0-9.,_-' | tr 'A-Z' 'a-z' | cut -c1-1000)
+    windows=$(validate_windows "$(clean_field "$(param windows)")")
+    days=$(validate_days "$(clean_field "$(param days)")")
+    ptype=$(clean_field "$(param type)")
+    [ -z "$ptype" ] && ptype=$(clean_field "$(param ptype)")
+    case "$ptype" in block|allow|app|net) ;; *) ptype="block" ;; esac
+
+    if [ -z "$name" ]; then printf '{"ok":false,"msg":"name required"}'; exit 0; fi
+    if [ -z "$users" ]; then printf '{"ok":false,"msg":"请至少选择一台终端（users 不能为空）"}'; exit 0; fi
+    if [ "$ptype" != "net" ] && [ -z "$apps" ] && [ -z "$sites" ]; then
+      printf '{"ok":false,"msg":"请至少选择一个应用或填写网站（net 完全断网除外）"}'; exit 0
+    fi
+
+    save_lock || { printf '{"ok":false,"msg":"busy"}'; exit 0; }
+    [ -s "$POL" ] && grep -v "^${id}|" "$POL" > "$TMP" 2>/dev/null || : > "$TMP"
+    printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$id" "$name" "$users" "$apps" "$sites" "$windows" "$days" "$ptype" >> "$TMP"
+    cat "$TMP" > "$POL"
+    rm -f "$TMP"
+    rm -rf /tmp/.policy-cgi.lock
+    /data/monitor/policy.sh >/dev/null 2>&1
+    printf '{"ok":true,"id":"%s"}' "$id"
+    exit 0
+    ;;
+  del)
+    id=$(clean_field "$(param id)")
+    case "$id" in ""|*[!a-zA-Z0-9_-]*) printf '{"ok":false,"msg":"invalid id"}'; exit 0 ;; esac
+    save_lock || { printf '{"ok":false,"msg":"busy"}'; exit 0; }
+    [ -s "$POL" ] && grep -v "^${id}|" "$POL" > "$TMP" 2>/dev/null || : > "$TMP"
+    cat "$TMP" > "$POL"
+    rm -f "$TMP"
+    rm -rf /tmp/.policy-cgi.lock
+    /data/monitor/policy.sh >/dev/null 2>&1
+    printf '{"ok":true}'
+    exit 0
+    ;;
+esac
 
 printf '['
 awk -F'|' '
 BEGIN { first = 1 }
-$1 == "" { next }
+function js(s,   o, i, c) {
+  o = ""
+  for (i = 1; i <= length(s); i++) {
+    c = substr(s, i, 1)
+    if (c == "\\") o = o "\\\\"
+    else if (c == "\"") o = o "\\\""
+    else if (c == "\n" || c == "\r" || c == "\t") o = o " "
+    else o = o c
+  }
+  return o
+}
+$1 == "" || $1 ~ /^#/ { next }
 {
-  printf "%s{\"id\":\"%s\",\"name\":\"%s\",\"users\":\"%s\",\"apps\":\"%s\",\"sites\":\"%s\",\"windows\":\"%s\",\"days\":\"%s\",\"action\":\"%s\"}", (first ? "" : ","), $1, $2, $3, $4, $5, $6, $7, $8
+  if (!first) printf ","
   first = 0
+  printf "{\"id\":\"%s\",\"name\":\"%s\",\"users\":\"%s\",\"apps\":\"%s\",\"sites\":\"%s\",\"windows\":\"%s\",\"days\":\"%s\",\"action\":\"%s\"}", js($1), js($2), js($3), js($4), js($5), js($6), js($7), js($8)
 }' "$POL"
 printf ']'

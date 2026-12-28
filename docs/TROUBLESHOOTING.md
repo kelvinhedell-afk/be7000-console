@@ -363,3 +363,85 @@ Clash 只代理 TCP，UDP / QUIC 不走它。部分 YouTube / 抖音走 QUIC，�
 
 - 标题原来把被隐藏的后台流量也算进去，改成 `total - bgBytes`，和 chip 之和一致；后台流量单独一行写在脚注。
 - QUIC 的键从 `IP|源端口` 改成 `IP|源端口|目的地址`：浏览器复用同一个本地 UDP 端口连不同服务器时，旧实现会拿新会话的小计数减旧会话的大计数，一次爆出 410 MB 假峰值（详见 [VISITS.md](VISITS.md) §7）。
+
+---
+
+## 2026-12-28 全架构代码审计修复记录
+
+这一节来自一次对全部后端脚本（`/data/monitor/*.sh`、`www/cgi-bin/*`）、`crontab`、前端 Vue 页面与 `install.sh` 的逐行审计，每条都附了真机复现/验证结论。
+
+### 1. `crontab` 有非法 `dow=7`，`crond` 启动解析报错退出，且无法自恢复
+
+- **症状**：`/etc/crontabs/root` 第 32 行是 ShellCrash 写的 `0 0 * * 7 .../task.sh 113`（每周数据库更新）。手工跑 `crond -f` 立刻报 `crond: user root: parse error at 7`。
+- **误区**：报错里的 `7` **不是文件第 7 行**，而是 crond 解析到的**第 7 条非注释任务**的序号。而且本机 BusyBox crond 启动解析要 ~15 秒，若你用 `timeout 1 crond -f` 或过早 `kill` 去二分定位，会误以为「只有第 1~10 行没问题，但注释掉第 7 行也没用」。正确做法是把文件拷进隔离目录 `-c /tmp/ct` 跑，给足超时或按非注释行二分。
+- **更大的坑**：crond 一旦退出，`/etc/init.d/cron` 的 procd 实例**没配 `respawn`**，procd 不会拉起它；而 `ensure.sh` 本身是靠 cron 每 10 分钟跑的——crond 死了，`ensure.sh` 就再也跑不起来。此外本机 BusyBox crond **收到 `SIGHUP` 会直接退出**，旧版 `install.sh`/`uninstall.sh` 里的 `killall -HUP crond` 反而会杀掉定时任务。
+- **修复**：
+  - 现网 `/etc/crontabs/root` 里的 `7` 已改为 `0`（周日），重启 crond 后隔离测试解析通过（零 `parse error`）。
+  - 新增 `/data/monitor/crond_guard.sh`：原子 `mkdir` 锁 + 30 秒节流 → 把 crontab 第 5 列 `7` 折为 `0` → 给 `/etc/init.d/cron` 补 `procd_set_param respawn 3600 5 0` → 需要时用 `/etc/init.d/cron restart` 重载（永不发 SIGHUP）。
+  - 双通道触发：`ensure.sh` 每次强制调用；`cgi-auth.sh`（25 个 CGI 都会 source）在非 cron 通道兜底——即使 crond 死了，任何一次面板/CGI 访问都能在几秒内把它拉起来。`/etc` 是 ramfs，重启后由这两处自动补回 procd respawn。
+
+### 2. BusyBox awk 三个隐蔽解析坑（全部实测复现）
+
+1. **正则里写 `\000` 直接报 `awk: bad regex '[': Missing ']'`**：原 `clients` 的 `param()` 用 `gsub(/[\000-\037]/, "")` 去控制字符 → 每次 `param` 调用都输出空串 → `clients?action=policy|remark` 的 `action` 变成空串，静默掉进默认分支（返回终端列表 JSON 而不是执行操作，前端只看到「没反应」）。已改为 `gsub(/[[:cntrl:]]/)`。
+2. **`变量 (三元表达式)` 被当成函数调用**：`apps` 列表里写 `doms = doms (m > 0 ? "," : "") ...`，BusyBox awk 把 `doms (` 解析成调用名为 `doms` 的用户函数 → `awk: cmd. line:...: Call to undefined function`，脚本只输出 `[]`，自检「行为 apps 缺少字段 id」失败。已改成 `if (m > 0) doms = doms ","` 普通分支拼接。
+3. **函数体内复杂 `for` 循环 + `else if (ch ~ /[[:cntrl:]]/)` 紧贴反斜杠字面量**会触发 BusyBox awk 词法解析问题；统一改成简单的 `jesc(s)`（依次 `gsub` 去控制字符、转义 `\`、转义 `"`），在真机 1211 个应用上验证通过。
+4. 同理 `policy.sh` 的 `hexify` 原先依赖 `chars` 字符串里写 `\x27` 和字符位置偏移算 ASCII，若 BusyBox awk 不把 `\x27` 当单字符就会整体错位。现改为显式十六进制查表，真机验证 `bilibili.com` → `0862696c6962696c6903636f6d` 字节精确。
+
+### 3. 行为策略规则「只能生效第一次」
+
+- **原因**：`policy.sh` 每次生成新链规则文件，开头写 `-N XQPOL` / `-N XQPDNS` 再交给 `iptables-restore`。`-N` 在链已存在时报 `iptables-restore: line 2 failed` **整批回滚**，而脚本把 stderr 重定向到了 `/dev/null`。结果第一次建的规则一直留在 iptables 里，后续改规则、删规则全都不生效。
+- **修复**：改用声明式链头 `:XQPOL - [0:0]`、`:XQPDNS - [0:0]` + `-F XQPOL` + `-F XQPDNS`（链不存在才建、存在只清空重建，且 `-n` 不碰其它链）。
+- **顺带修**：`policy` CGI `tr -cd 'A-Za-z0-9.,_-,'` 中 `_-,` 被 `tr` 当成字符区间，导致网站域名里的连字符 `-` 被吃掉（`example-audit.invalid` → `exampleaudit.invalid`），且 `apps` 过滤丢了含 `.` 和 `-` 的应用 ID（如 `cn.com...`）。现把 `-` 放在字符表末尾，并允许 `.`。
+- **真机端到端验证**（全部通过 HTTP 走 uhttpd，非本地直接调）：保存策略 → `XQPDNS` 出现对应 hex 规则并挂进 `FORWARD`/`INPUT`；同一 id 修改域名 → `XQPDNS` 旧 hex 消失、新 hex 出现；删除策略 → 链清空、钩子摘除。`clients` 的定时断网策略（`XQPOL` DROP）也能随时间窗生效与清除。
+
+### 4. 备注保存接口漏读 POST body / 备注双写库
+
+- `remark` CGI 原先只在 `QUERY_STRING` 为空时才读 POST body。前端 `cgiFetch` 会把 `k`、`t` 放在 query 里，`mac` 和 `name_b64` 放在 body 里 → 每次保存备注都返回 `invalid mac`。
+- 现改为同时读取 `$body` 与 `$QUERY_STRING`（body 优先），并统一写入 `remarks.tsv`（MAC 大写为键），兼容清理旧的 `remarks.conf` IP 备注。已用中文字符串做 base64 往返比对，字节完全一致（`EXACT MATCH = True`）。
+
+### 5. 自定义应用库 `apps` / `appsearch` 的安全与格式 bug
+
+- **`apps?action=del&id=user_*` 删掉全部自定义应用**：旧代码 `grep -v "^$id|"` 把用户传的 `id` 直接塞进正则，`user_*` 匹配所有以 `user` 开头的行。现改为白名单字符校验 + `awk -F'|' -v id="$id" '$1 != id'` 精确比较字段（不走正则）。
+- **TSV/JSON 注入与格式污染**：`add` 原先只删 `"\\|`，用户域名里的空格、换行、引号、反斜杠会污染 TSV 与 JSON 输出。现对 `name/pkg/cat/domains` 分别做字符白名单清洗与 `urldecode`（带 hex 校验，非法 `%ZZ` 原样保留），`id` 加 `$$` 后缀防同秒冲突，列表输出用稳定的 `jesc` 转义所有字段。
+- `appsearch` 的 `urldecode` 同样加 hex 校验（`%ZZ` 不再算成乱码字符）；`emit` 对 `pkg` 做白名单、对输出字段统一 JSON 转义；Play 搜索改 `curl -G --data-urlencode "q=$kwq"`（关键词含中文/空格/`&` 不再破坏 URL），代理端口匹配改为精确匹配监听 `:7890`（原先 `grep '7890'` 会匹配到 `17890` 或外网地址含 7890）。
+
+### 6. Compose 前端「创建项目」100% 失败 + 越权/误删防护
+
+- **原因**：`Compose.vue` 点创建发的是 `proj` 和 `yaml`，而后端 `compose` CGI 的 `create` 分支只读 `name` 和 `dir` → 永远返回 `invalid name`。即便绕过前端，`create` 的 `start` 为空时只写 yml 不启动容器。
+- **修复**：前端发 `name` + `start: '1'`，后端 `name` 兼容回退读 `proj`，并对 `proj`/`name`/`dir` 做 URL 解码与严格白名单；禁止 `delete` 使用 `proj=.` 等边界值导致 `rm -rf "$ROOT/."` 误删目录。
+- `up/down/restart/pull/save/create/delete` 强制要求 `POST`（原先 `GET` 也能触发删除项目）；前端对 `up/pull/restart/create` 的超时从 30s 放宽到 180s（拉镜像 30s 根本不够）。
+
+### 7. CGI 请求体读取与 curl 细节
+
+- 多个 CGI 用 `body=$(cat)` 无上限读 stdin（大 body 或慢连接可拖垮 uhttpd 的 16 个脚本槽位），且 `param()` 用 `s/.*$1=\([^&]*\).*/\1/p` 不锚定参数名（查 `id` 会匹配到 `pid=`、`grid=` 的值）。
+- 已统一改为按 `CONTENT_LENGTH` 限长 `head -c` 读取 + `tr '&' '\n' | sed -n "s/^KEY=//p"` 锚定取值（涉及 `apps`、`appsearch`、`compose`、`console`、`clients`、`policy` 等）。`agh` / `aghs` 转发 AdGuard JSON 请求时给 `curl` 加上 `-g`（`--globoff`），防止 URL 中的 `{}`、`[]` 被 curl 当 glob 展开成多次请求。
+
+### 8. 面板「立即完整备份并同步」与「测试微信通知」的状态误报
+
+- **同步按钮提前结束 + 可能读到上次日志**：`POST ?action=nas` 原先在后台子 shell 里用 `>` 异步截断 `/tmp/nas-live.log`，而前端轮询判断结束的条件是日志里出现「备份完成」——但 `backup.sh` 打印「备份完成」时，后面的 NAS 上传（`nas_sync.sh`）**才刚开始**。
+  - 修复：CGI 先同步截断并写入 `=== START ... ===` 再后台执行；后台结束后写入 `=== EXIT=退出码 ... ===`。`nasstatus` 接口新增 `running`（当前是否有 `backup.sh run` / `nas_sync.sh` 在跑）字段，日志读取扩到 60 行。
+  - 前端 `syncNas` 改为等 `=== EXIT=` 标记（或 `running:false` 兜底），单次轮询失败只跳过本次不中断整轮，结束后同时刷新备份列表与 NAS 状态，并根据退出码给出明确的成功/失败原因。
+- **「测试消息」失败时只显示 `未送达：""`**：CGI `action=notify` 返回的 `result` 是 JSON 字符串，前端 `testNotify` 却把它当对象读 `r.resp`，结果拼出空字符串。现已兼容字符串型 `result`（二次 `JSON.parse`），并正确从返回体里提取 `msg` 字段。
+
+### 9. 前端自愈与脚本同步的边界
+
+- `ensure.sh` 原先只在容器里**缺某个 JS 文件**时才 `docker cp`，导致改了 `monitor.js` 等注入脚本后容器里一直是旧内容。现改为一次性拉取容器内 10 个 JS 的 md5 与 `/data/monitor/` 本地逐个比对，不一致才拷贝。
+- 前端自愈原先 `static/v2/index.html` 匹配、`static/index.html` 过时也会被当成正常（只检查 `$want` 在拼接的 md5 字符串里出现一次）。现改为两个文件的 md5 都与基准一致（计数等于 2）且 bundle 文件存在才跳过，否则经 `v2.tmp` 原子切换并同步 `assets/`。
+- 旧版遗留脚本 `sider.js` 在 `/data/monitor` 是孤儿文件（没有被任何页面引用），已从仓库 `device/root/` 与 `ensure.sh` 同步列表中移除，避免误注入改变菜单结构。
+- 顺带精简了 `ensure.sh` 重复出现的磁盘/软链/备份/NAS 守门代码块（原先容器在线和离线各有一份维护困难且重复执行），统一到函数 `run_storage_and_backup_guards()` 并在两条路径上各执行一次。
+
+### 10. 备份与恢复脚本 `backup.sh` / `backup_restore.sh` 的连锁隐患
+
+审计时发现 `backup_restore.sh` 重建容器与恢复数据有多处会在真恢复时咬人的 bug（已一并修复）：
+
+- **容器 `run-*.sh` 端口参数写成字面量 `$p`**：原 `ports` 的 Go template 写成 `{{.HostPort}}:$p`（在 `{{range}}` 外没加 `$` 变量绑定），生成出来是 `-p 9001:$p -p 7890:$p`，`sh` 执行时 `$p` 为空展开成 `-p 9001:` 导致 `docker run` 直接失败。现改为 `{{range $p, $v := .HostConfig.PortBindings}}{{range $v}}{{.HostPort}}:{{$p}}` 并逐行 `read`、去 `/tcp|/udp` 后缀、`host` 网络模式不输出 `-p`、`-v` 和 `-e` 做 shell 转义；同时生成 `network`、`privileged`，恢复端兼容修复旧备份里的 `:$p` 与缺失 `--network`。
+- **`docker load` 把整包镜像解进 `/tmp`（tmpfs 内存盘）**：原代码把整个 `p-images.tar.gz`（85 MB 压缩，展开数百 MB）一次性解到 `/tmp`，本机可用内存只有 ~180 MB，恢复过程极易触发 OOM 杀掉 Docker。现改为在 U 盘 `$USB/backups/.restore-img.$$` 里**每次只展开一个 `.tar` → `docker load` → 立即删除**。
+- **空间预估只看 `free` 不看可复用的现有占用，且压缩包×2 误差大**：原逻辑 `free < need` 直接拒绝恢复——而在原机恢复时 `/data` 已有十几 MB 同名文件会被覆盖替换、释放空间。现改为 `raw_kb`（源机 `/data` 实测 `du` 占用， `--skip-data` 时扣掉 `ud_kb`）或按落盘组真实未压缩字节和计算 `need`，可用容量按 `free + existing` 判断，并设总容量上限检查。
+- **恢复前快照文件名精度到分钟**：`pre-YYYYmmdd-HHMM.tar.gz` 一分钟内做两次恢复会互相覆盖，现精确到秒并只保留最近 3 份；`p-etcext` 解包时**不再整文件覆盖 `etc/crontabs`**（原先会先用备份里的旧 crontab 覆盖当前机器全部定时任务，再合并，且整文件解包报错被当 warn 忽略），统一交给 `merge_cron` 按行合并并校验前 5 列时间字段合法（顺带拦截 `dow=7` 以外的坏行）。`init.sh` 等脚本恢复后强制 `chmod 700/+x`（否则 cron 每 5 分钟 Permission denied）。
+- **并发与结果隐瞒**：`--apply` 加 `flock` 互斥防两次恢复同时覆盖 `/data`；关键解包失败、在线自检（`:9002` 与 `:9001` 非 200）不再只打印 warn 后报「完成」，而是累计 `apply_bad` 并以非零退出码明确报失败；`meta.raw_kb` 用 `awk '{print $1+0}'` 防 `du` 输出含空格时 `cut` 错位；同一分钟连续两次备份自动加 `-2` 后缀避免目录重名互写，`latest` 软链只在校验全过时才切换（失败保留上一份好备份）。
+
+### 验证结论（2026-12-28 真机）
+
+- 设备侧 `selftest.sh`：**54/54，通过率 100%**（修复过程中曾因 `apps` 输出 `[]` 短暂掉到 53/54，修好后回到 100%）。
+- 新前端 bundle `index-CiLjJjRQ.js`（240,974 B）与 `index-B3DgKHHv.css` 已部署到 `/data/monitor/v2` 与容器 `static`/`static/v2`；三处 `index.html` md5 一致（`6c00632e1875eb0b97aab991dc5418e5`），公网侧 HTTP 200 拉取正常。
+- 所有被测配置与测试策略/备注均已清理复原（`custom-apps.tsv` 行数不变、`policies.tsv` 回到测试前状态、`XQPOL/XQPDNS` 规则清空且钩子摘除）。

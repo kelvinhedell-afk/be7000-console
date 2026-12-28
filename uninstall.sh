@@ -79,7 +79,8 @@ if [ -f "$CRON" ]; then
 		cat "/tmp/crontab.new.$$" > "$CRON"
 		rm -f "/tmp/crontab.new.$$"
 		note "已删除（原文件备份在 /tmp/crontab.bak.$$）"
-		/etc/init.d/cron reload 2>/dev/null || killall -HUP crond 2>/dev/null
+		# 本机 BusyBox crond 收到 SIGHUP 会退出，绝不能用 kill -HUP
+		/etc/init.d/cron restart >/dev/null 2>&1 || /etc/init.d/cron reload >/dev/null 2>&1
 	fi
 fi
 

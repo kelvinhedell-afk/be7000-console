@@ -39,10 +39,15 @@ APPS=/data/monitor/apps.tsv
 CUSTOM=/data/monitor/custom-apps.tsv
 touch "$CUSTOM" 2>/dev/null
 body=""
-if [ "$REQUEST_METHOD" = "POST" ]; then body=$(cat); fi
+if [ "$REQUEST_METHOD" = "POST" ]; then
+  bl=${CONTENT_LENGTH:-0}
+  case "$bl" in ""|*[!0-9]*) bl=0 ;; esac
+  [ "$bl" -gt 32768 ] && bl=32768
+  [ "$bl" -gt 0 ] && body=$(head -c "$bl" 2>/dev/null)
+fi
 param() {
-  v=$(printf '%s' "$body" | sed -n "s/.*$1=\([^&]*\).*/\1/p")
-  [ -z "$v" ] && v=$(printf '%s' "$QUERY_STRING" | sed -n "s/.*$1=\([^&]*\).*/\1/p")
+  v=$(printf '%s' "$body" | tr '&' '\n' | sed -n "s/^$1=//p" | head -1)
+  [ -z "$v" ] && v=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n "s/^$1=//p" | head -1)
   printf '%s' "$v"
 }
 urldecode() {
@@ -55,34 +60,35 @@ urldecode() {
         h = toupper(substr($0, i + 1, 2))
         v = index("0123456789ABCDEF", substr(h, 1, 1)) - 1
         w = index("0123456789ABCDEF", substr(h, 2, 1)) - 1
-        out = out sprintf("%c", v * 16 + w)
-        i += 2
+        if (v >= 0 && w >= 0) { out = out sprintf("%c", v * 16 + w); i += 2 }
+        else { out = out c }
       } else if (c == "+") { out = out " " } else { out = out c }
     }
     printf "%s", out
   }'
 }
 
-action=$(param action)
-src=$(param src)
+action=$(urldecode "$(param action)")
+src=$(urldecode "$(param src)")
 q=$(param q)
 list=$(param list)
 cat=$(param cat)
 
-json_esc() { printf '%s' "$1" | tr -d '\\"' | tr -d '\001-\037'; }
+json_esc() { printf '%s' "$1" | awk '{ gsub(/[[:cntrl:]]/, ""); gsub(/\|/, "/"); printf "%s", $0 }'; }
+jout() { printf '%s' "$1" | awk '{ gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/[[:cntrl:]]/, " "); printf "%s", $0 }'; }
 
-# 输出 JSON 数组：stdin 每行 pkg|name|source
 # 输出 JSON 数组：stdin 每行 pkg|name|cat|icon|source
 emit() {
   printf '{"ok":true,"items":['
   first=1
   while IFS='|' read -r pkg name ecat icon source; do
     [ -z "$pkg" ] && continue
+    case "$pkg" in *[!A-Za-z0-9._-]*) continue ;; esac
     [ $first -eq 0 ] && printf ','
     first=0
     seen="no"
     awk -F'|' -v p="$pkg" '$3==p{found=1} END{exit !found}' "$APPS" "$CUSTOM" 2>/dev/null && seen="yes"
-    printf '{"name":"%s","pkg":"%s","cat":"%s","icon":"%s","src":"%s","have":"%s"}' "$name" "$pkg" "$ecat" "$icon" "$source" "$seen"
+    printf '{"name":"%s","pkg":"%s","cat":"%s","icon":"%s","src":"%s","have":"%s"}' "$(jout "$name")" "$(jout "$pkg")" "$(jout "$ecat")" "$(jout "$icon")" "$(jout "$source")" "$seen"
   done
   printf ']}'
 }
@@ -196,14 +202,14 @@ if [ "$action" = "search" ]; then
   fi
   # play
   PROXY=""
-  if netstat -lnt 2>/dev/null | grep -q '7890'; then PROXY="-x http://127.0.0.1:7890"; fi
+  if netstat -lnt 2>/dev/null | awk '$4 ~ /:7890$/ { f=1 } END { exit !f }'; then PROXY="-x http://127.0.0.1:7890"; fi
   kwq=$(urldecode "$q" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
   if [ "$list" = "new" ] || [ -z "$kwq" ]; then
     URL="https://play.google.com/store/apps?hl=zh_CN&gl=CN"
+    code=$(curl $PROXY -sL -m 30 -A "Mozilla/5.0" -o "$TMP.html" -w '%{http_code}' "$URL" 2>/dev/null)
   else
-    URL="https://play.google.com/store/search?q=$kwq&c=apps&hl=zh_CN&gl=CN"
+    code=$(curl $PROXY -sL -m 30 -A "Mozilla/5.0" -G --data-urlencode "q=$kwq" -o "$TMP.html" -w '%{http_code}' "https://play.google.com/store/search?c=apps&hl=zh_CN&gl=CN" 2>/dev/null)
   fi
-  code=$(curl $PROXY -sL -m 30 -A "Mozilla/5.0" -o "$TMP.html" -w '%{http_code}' "$URL" 2>/dev/null)
   if [ "$code" != "200" ]; then
     rm -f "$TMP.html"
     printf '{"ok":false,"msg":"Play 不可达（HTTP %s），请检查 Clash 节点"}' "$code"

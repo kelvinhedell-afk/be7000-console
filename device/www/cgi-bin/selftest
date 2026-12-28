@@ -23,7 +23,10 @@ if [ -f "$AUTH" ]; then
 fi
 if [ $ok -ne 1 ] && [ -n "$tok" ]; then
   c=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
-  if [ "$c" = "200" ]; then ok=1; printf '%s\t%s\n' "$now" "$tok" > "$AUTH"; fi
+  if [ "$c" = "200" ]; then
+    ok=1
+    (umask 077; printf '%s\t%s\n' "$now" "$tok" > "$AUTH.$$" && mv -f "$AUTH.$$" "$AUTH")
+  fi
 fi
 if [ $ok -ne 1 ]; then printf 'Status: 401 Unauthorized\r\n\r\n'; printf '{"ok":false,"code":401}'; exit 0; fi
 printf '\r\n'
@@ -33,18 +36,43 @@ ST=@USB@/selftest
 DATA=/data/monitor
 
 body=""
-[ "$REQUEST_METHOD" = "POST" ] && body=$(cat)
+if [ "$REQUEST_METHOD" = "POST" ]; then
+  bl=${CONTENT_LENGTH:-0}
+  case "$bl" in ""|*[!0-9]*) bl=0 ;; esac
+  [ "$bl" -gt 65536 ] && bl=65536
+  [ "$bl" -gt 0 ] && body=$(head -c "$bl" 2>/dev/null)
+fi
 param() {
-  v=$(printf '%s' "$body" | sed -n "s/.*$1=\([^&]*\).*/\1/p")
-  [ -z "$v" ] && v=$(printf '%s' "$QUERY_STRING" | sed -n "s/.*$1=\([^&]*\).*/\1/p")
+  v=$(printf '%s' "$body" | tr '&' '\n' | sed -n "s/^$1=//p" | head -1)
+  [ -z "$v" ] && v=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n "s/^$1=//p" | head -1)
   printf '%s' "$v"
 }
-action=$(param action)
+urldec() {
+  printf '%s' "$1" | awk '{
+    out = ""; n = length($0)
+    for (i = 1; i <= n; i++) {
+      c = substr($0, i, 1)
+      if (c == "%") {
+        h = toupper(substr($0, i + 1, 2))
+        v = index("0123456789ABCDEF", substr(h, 1, 1)) - 1
+        w = index("0123456789ABCDEF", substr(h, 2, 1)) - 1
+        if (v >= 0 && w >= 0) { out = out sprintf("%c", v * 16 + w); i += 2 } else { out = out c }
+      } else if (c == "+") { out = out " " } else { out = out c }
+    }
+    printf "%s", out
+  }'
+}
+action=$(urldec "$(param action)")
 case "$action" in ''|latest) action=latest ;; esac
 
 if [ "$action" = "run" ]; then
+  if [ -d /tmp/selftest.lock ]; then
+    lmt=$(date -r /tmp/selftest.lock +%s 2>/dev/null || echo 0)
+    nmt=$(date +%s)
+    if [ "$lmt" -gt 0 ] && [ $((nmt - lmt)) -gt 900 ]; then rm -rf /tmp/selftest.lock; fi
+  fi
   if mkdir /tmp/selftest.lock 2>/dev/null; then
-    ( trap 'rmdir /tmp/selftest.lock 2>/dev/null' EXIT; /data/monitor/selftest.sh >/dev/null 2>&1 ) &
+    ( trap 'rmdir /tmp/selftest.lock 2>/dev/null' EXIT; /data/monitor/selftest.sh </dev/null >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
     printf '{"ok":true,"started":true}'
   else
     printf '{"ok":true,"started":false,"msg":"自检正在运行"}'
@@ -74,9 +102,12 @@ fi
 
 if [ "$action" = "runs" ]; then
   n=$(param days); case "$n" in ''|*[!0-9]*) n=14 ;; esac
+  [ "$n" -gt 90 ] && n=90
+  [ "$n" -lt 1 ] && n=14
+  TAB=$(printf '\t')
   printf '{"ok":true,"runs":['
   first=1
-  tail -n "$n" "$ST/runs.tsv" 2>/dev/null | while IFS='	' read -r d t tot okn fail warn rate; do
+  tail -n "$n" "$ST/runs.tsv" 2>/dev/null | while IFS="$TAB" read -r d t tot okn fail warn rate; do
     [ -z "$d" ] && continue
     [ $first -eq 0 ] && printf ','
     first=0
@@ -88,19 +119,22 @@ if [ "$action" = "runs" ]; then
 fi
 
 if [ "$action" = "log" ]; then
-  d=$(param date); case "$d" in ''|*[!0-9-]*) d=$(date +%F) ;; esac
+  d=$(urldec "$(param date)"); case "$d" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) d=$(date +%F) ;; esac
   lim=$(param limit); case "$lim" in ''|*[!0-9]*) lim=200 ;; esac
-  only=$(param only)
-  mod=$(param mod)
+  [ "$lim" -gt 2000 ] && lim=2000
+  [ "$lim" -lt 1 ] && lim=200
+  only=$(urldec "$(param only)")
+  case "$only" in all|fail|warn|skip|"") ;; *) only=all ;; esac
+  mod=$(urldec "$(param mod)" | awk '{ gsub(/["\\]/, ""); printf "%s", $0 }')
   f="$ST/run-$d.jsonl"
   if [ ! -f "$f" ]; then printf '{"ok":true,"logs":[],"msg":"该日无记录"}'; exit 0; fi
   printf '{"ok":true,"logs":['
   first=1
-  awk -v only="$only" -v mod="$mod" -v lim="$lim" '
+  awk -v only="$only" -v mod="$mod" '
     {
       if (mod != "" && index($0, "\"mod\":\"" mod "\"") == 0) next
-      if (only == "fail" && $0 !~ /"ok":false/) next
-      if (only == "warn" && $0 !~ /"sev":"P3"/) next
+      if (only == "fail" && ($0 !~ /"ok":false/ || $0 ~ /"sev":"P3"/)) next
+      if (only == "warn" && ($0 !~ /"ok":false/ || $0 !~ /"sev":"P3"/)) next
       if (only == "skip" && $0 !~ /"ok":null/) next
       print
     }' "$f" | tail -n "$lim" | while read -r line; do
@@ -129,7 +163,7 @@ if [ "$action" = "suggest" ]; then
   [ "$miss" -gt 0 ] && add info "图标未补齐 $miss 个" "可在特征库点「补齐缺失图标」，或检查 Clash 节点（Play 兜底依赖它）"
   nodom=$(awk -F'|' '$5==""' "$DATA/apps.tsv" 2>/dev/null | wc -l)
   [ "${nodom:-0}" -gt 0 ] && add info "$nodom 个应用没有域名" "没有域名的特征无法用于流量识别，建议补充 domains"
-  pol=$(wc -l < "$DATA/policies.conf" 2>/dev/null || echo 0)
+  pol=$(wc -l < "$DATA/policies.tsv" 2>/dev/null || echo 0)
   [ "${pol:-0}" -eq 0 ] && add info "尚未配置任何上网规则" "行为管理 → 规则添加 可创建时段/应用拦截规则"
   blk=$(wc -l < "$DATA/blocked_clients" 2>/dev/null || echo 0)
   [ "${blk:-0}" -gt 0 ] && add info "当前有 $blk 台终端被拉黑" "如有误拦可在行为管理 → 终端 里恢复"

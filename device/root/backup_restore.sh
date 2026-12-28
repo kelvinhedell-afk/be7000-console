@@ -63,13 +63,6 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-# 备份集目录：脚本在 <set>/restore/restore.sh
-if [ -z "$SET" ]; then
-  SET=$(cd "$(dirname "$src")/.." 2>/dev/null && pwd)
-fi
-[ -d "$SET/payload" ] || die "找不到备份主体: $SET/payload"
-NAME=$(basename "$SET")
-
 # ---------- 环境探测 ----------
 detect_usb() {
   for d in /mnt/usb-* /mnt/*; do
@@ -82,6 +75,22 @@ detect_usb() {
   printf ''
 }
 [ -z "$USB" ] && USB=$(detect_usb)
+
+# 备份集目录：优先用 --set；否则看脚本是否在 <set>/restore/restore.sh；
+# 若从 /data/monitor/backup_restore.sh 直接调用，则自动回落到最新一套合格备份 latest
+if [ -z "$SET" ]; then
+  up=$(cd "$(dirname "$src")/.." 2>/dev/null && pwd)
+  if [ -n "$up" ] && [ -d "$up/payload" ]; then
+    SET=$up
+  elif [ -n "$USB" ] && [ -e "$USB/backups/latest/payload" ]; then
+    SET=$(cd "$USB/backups/latest" 2>/dev/null && pwd -P)
+    say "未指定 --set，使用最新合格备份: $SET"
+  else
+    SET=$up
+  fi
+fi
+[ -d "$SET/payload" ] || die "找不到备份主体: $SET/payload（可用 --set DIR 指定备份集）"
+NAME=$(basename "$SET")
 ROOT=$(dirname "$DATA")
 md5_of() { md5sum "$1" 2>/dev/null | cut -d' ' -f1; }
 bytes_of() { wc -c < "$1" 2>/dev/null | tr -d ' '; }
@@ -147,9 +156,11 @@ meta_key() { sed -n "s/.*\"$1\":\"\\([^\"]*\\)\".*/\\1/p" "$SET/meta.json" 2>/de
 pre_snapshot() {
   bk="$USB/backups/pre-restore"
   mkdir -p "$bk" 2>/dev/null || return 0
-  f="$bk/pre-$(date +%Y%m%d-%H%M).tar.gz"
+  f="$bk/pre-$(date +%Y%m%d-%H%M%S).tar.gz"
   say "恢复前快照: $f"
-  ( cd "$ROOT" && tar -czf "$f" data/monitor data/ssh_persist etc/crontabs 2>/dev/null )
+  ( cd "$ROOT" && tar -czf "$f" data/monitor data/ssh_persist data/etc etc/crontabs 2>/dev/null ) || warn "恢复前快照未完整写入 USB（继续恢复）"
+  # 只保留最近 3 份快照
+  ls -1t "$bk"/pre-*.tar.gz 2>/dev/null | tail -n +4 | while IFS= read -r old; do rm -f "$old"; done
   return 0
 }
 
@@ -158,6 +169,9 @@ fix_perms() {
   chmod +x "$DATA"/monitor/www/cgi-bin/* 2>/dev/null
   chmod 700 "$DATA/ssh_persist" 2>/dev/null
   chmod 600 "$DATA"/ssh_persist/* 2>/dev/null
+  # init.sh 必须可执行（crontab 里直接执行 /data/ssh_persist/init.sh），否则 cron 每 5 分钟 Permission denied
+  chmod 700 "$DATA"/ssh_persist/init.sh 2>/dev/null
+  chmod +x "$DATA"/ssh_persist/*.sh 2>/dev/null
   chmod +x "$USB"/mi_docker/docker-binaries/* 2>/dev/null
 }
 
@@ -209,8 +223,13 @@ rewrite_paths() {
   [ -z "$USB" ] && return 0
   say "路径改写：$old → $USB"
   n=0
-  for f in $(grep -rl "$old" "$DATA/monitor" "$DATA/ssh_persist" 2>/dev/null | head -50); do
-    sed -i "s#$old#$USB#g" "$f" 2>/dev/null && n=$((n + 1))
+  # 跳过二进制文件（grep -I），防止误改图片/二进制；同时改写 data/etc 下的配置
+  old_s=$(printf '%s' "$old" | sed 's/[\\&#]/\\&/g')
+  new_s=$(printf '%s' "$USB" | sed 's/[\\&#]/\\&/g')
+  dirs="$DATA/monitor $DATA/ssh_persist"
+  [ -d "$DATA/etc" ] && dirs="$dirs $DATA/etc"
+  for f in $(grep -rlI "$old" $dirs 2>/dev/null | head -300); do
+    sed -i "s#$old_s#$new_s#g" "$f" 2>/dev/null && n=$((n + 1))
   done
   say "已改写 $n 个文件"
 }
@@ -237,6 +256,8 @@ merge_cron() {
   added=0
   while IFS='' read -r line; do
     case "$line" in ''|\#*) continue ;; esac
+    # 只接受时间字段合法的行，防止残缺行/注释后缀污染 crontab
+    printf '%s\n' "$line" | awk 'NF<6{exit 1} {for(i=1;i<=5;i++) if($i !~ /^[0-9*,\/-]+$/) exit 1; exit 0}' || { warn "跳过非法 crontab 行: $line"; continue; }
     printf '%s\n' "$cur" | grep -Fqx "$line" && continue
     cur="$cur
 $line"
@@ -280,14 +301,26 @@ restore_docker() {
     i=$((i + 1)); sleep 2
   done
   if [ "$SKIP_IMAGES" != 1 ] && [ -f "$SET/payload/p-images.tar.gz" ]; then
-    tmpi=${TMPDIR:-/tmp}/be7000-img.$$
+    # 关键：/tmp 是 tmpfs（吃内存，本机可用内存仅约 180MB），不能把整包镜像解到 /tmp 导致 OOM。
+    # 改在 U 盘上每次只临时展开 1 个镜像 → docker load → 立即删除，再处理下一个。
+    tmpi="$USB/backups/.restore-img.$$"
     rm -rf "$tmpi"; mkdir -p "$tmpi"
-    tar -xzf "$SET/payload/p-images.tar.gz" -C "$tmpi" 2>/dev/null
-    for t in "$tmpi"/images/*.tar; do
-      [ -f "$t" ] || continue
-      say "load $(basename "$t")"
-      "$DOCKER" load -i "$t" >/dev/null 2>&1 || warn "load 失败 $(basename "$t")"
-    done
+    tar -tzf "$SET/payload/p-images.tar.gz" 2>/dev/null | grep '\.tar$' > "$tmpi/list"
+    while IFS= read -r m; do
+      [ -n "$m" ] || continue
+      case "$m" in *../*|/*) warn "跳过可疑归档路径 $m"; continue ;; esac
+      say "load $(basename "$m")"
+      if tar -xzf "$SET/payload/p-images.tar.gz" -C "$tmpi" "$m" 2>/dev/null; then
+        if [ -f "$tmpi/$m" ]; then
+          "$DOCKER" load -i "$tmpi/$m" >/dev/null 2>&1 || warn "load 失败 $(basename "$m")"
+          rm -f "$tmpi/$m"
+        else
+          warn "归档内缺少 $m"
+        fi
+      else
+        warn "解出镜像失败 $(basename "$m")"
+      fi
+    done < "$tmpi/list"
     rm -rf "$tmpi"
   fi
   tmpm=${TMPDIR:-/tmp}/be7000-meta.$$
@@ -295,10 +328,21 @@ restore_docker() {
   tar -xzf "$SET/payload/p-docker-meta.tar.gz" -C "$tmpm" 2>/dev/null
   for r in "$tmpm"/docker/run-*.sh; do
     [ -f "$r" ] || continue
-    say "重建容器 $(basename "$r" .sh | sed 's/^run-//')"
+    cn=$(basename "$r" .sh | sed 's/^run-//')
+    say "重建容器 $cn"
     sed "s#@@USB@@#$USB#g" "$r" > "$tmpm/run.tmp"
+    # 兼容旧备份生成的 run 脚本：修正 -p 9001:$p（变量未展开）与多余 /tcp；网络模式缺失时按 inspect JSON 补 --network
+    sed -i 's#/tcp##g; s#/udp##g' "$tmpm/run.tmp" 2>/dev/null
+    if grep -q ':\$p' "$tmpm/run.tmp" 2>/dev/null && [ -f "$tmpm/docker/containers/$cn.json" ]; then
+      cpnum=$(sed -n 's/.*"\([0-9][0-9]*\)\/\(tcp\|udp\)":\[.*"HostPort":"[0-9][0-9]*".*/\1/p' "$tmpm/docker/containers/$cn.json" 2>/dev/null | head -1)
+      [ -n "$cpnum" ] && sed -i "s#:\\\$p#$cpnum#g" "$tmpm/run.tmp"
+    fi
+    if ! grep -q -- '--network' "$tmpm/run.tmp" 2>/dev/null && [ -f "$tmpm/docker/containers/$cn.json" ]; then
+      nmode=$(sed -n 's/.*"NetworkMode":"\([^"]*\)".*/\1/p' "$tmpm/docker/containers/$cn.json" 2>/dev/null | head -1)
+      [ -n "$nmode" ] && [ "$nmode" != "default" ] && sed -i "s# run -d --name # run -d --network $nmode --name #" "$tmpm/run.tmp"
+    fi
     DOCKER="$DOCKER" USB="$USB" sh "$tmpm/run.tmp" >>/tmp/restore-docker.log 2>&1 \
-      || warn "容器重建失败: $(basename "$r")，详见 /tmp/restore-docker.log"
+      || warn "容器重建失败: $cn，详见 /tmp/restore-docker.log"
   done
   rm -rf "$tmpm"
   "$DOCKER" ps -a --format '{{.Names}}|{{.Status}}' 2>/dev/null | while IFS='|' read -r n s; do say "  $n  $s"; done
@@ -334,7 +378,7 @@ verify_live() {
   c2=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:9001/" 2>/dev/null)
   say "  面板 :9002 → ${c1:-timeout}   控制台 :9001 → ${c2:-timeout}"
   [ "$c1" = 200 ] && [ "$c2" = 200 ] && return 0
-  warn "服务未全部就绪，稍后重试或查看 /tmp/restore-start.log"
+  printf '[fail] 在线自检未通过（:9002=%s :9001=%s），服务未全部就绪，查看 /tmp/restore-start.log\n' "${c1:-timeout}" "${c2:-timeout}" >&2
   return 1
 }
 
@@ -348,29 +392,61 @@ do_apply() {
   if [ -f "$DATA/monitor/dashboard.js" ] && [ "$FORCE" != 1 ]; then
     die "目标机已存在面板（$DATA/monitor/dashboard.js）。确认要覆盖请加 --force"
   fi
-  # 空间估算：meta.raw_kb 是备份时用 du 实测的“落到 /data 的占用”；没有就用压缩体积×2 兜底
-  raw=$(sed -n 's/.*"raw_kb":\([0-9]*\).*/\1/p' "$SET/meta.json" 2>/dev/null | head -1)
+  # 空间估算：meta.raw_kb 是源机 /data 的 du 实测占用；--skip-data 时扣除 ud_kb。
+  # 覆盖式解包会原地替换同名文件并释放旧块，因此可用容量 = 空闲空间 + 现有目录占用（而不是只比 free）。
+  raw=$(sed -n 's/.*"raw_kb":\([0-9][0-9]*\).*/\1/p' "$SET/meta.json" 2>/dev/null | head -1)
   if [ -n "$raw" ] && [ "$raw" -gt 0 ] 2>/dev/null; then
+    if [ "$SKIP_DATA" = 1 ]; then
+      ud=$(sed -n 's/.*"ud_kb":\([0-9][0-9]*\).*/\1/p' "$SET/meta.json" 2>/dev/null | head -1)
+      [ -n "$ud" ] && raw=$((raw - ud)); [ "$raw" -lt 0 ] && raw=0
+    fi
     need=$((raw * 115 / 100))
   else
-    need=$(( $(pay_bytes) * 2 / 1024 ))
+    # 兜底：按目标会落盘的组的真实未压缩字节数求和（而不是压缩包大小×2，文本压缩比常达 3~5 倍）
+    grps="p-monitor p-etcext p-shellcrash"
+    [ "$SKIP_DATA" != 1 ] && grps="$grps p-userdata"
+    need=0
+    for g in $grps; do
+      [ -f "$SET/payload/$g.tar.gz" ] || continue
+      kb=$(tar -tzvf "$SET/payload/$g.tar.gz" 2>/dev/null | awk '$6 ~ /^data\// {s+=$3} END{printf "%d", int(s/1024)}')
+      need=$((need + ${kb:-0}))
+    done
+    need=$((need * 115 / 100))
+    [ "$need" -gt 0 ] || need=$(( $(pay_bytes) * 2 / 1024 ))
   fi
-  free=$(df -k "$DATA" 2>/dev/null | awk 'NR==2{print $4}')
-  if [ -n "$free" ] && [ "$free" -lt "$need" ]; then
-    die "目标分区空间不足: 剩 ${free}KB，需约 ${need}KB（先腾空间，或用 --skip-data）"
+  dfline=$(df -k "$DATA" 2>/dev/null | awk 'NR==2{print $2" "$4}')
+  tot=${dfline%% *}; free=${dfline#* }
+  existing=$(du -sk "$DATA" 2>/dev/null | awk '{print $1+0}')
+  if [ -n "$tot" ] && [ "$need" -gt "$tot" ] 2>/dev/null; then
+    die "备份解包所需约 ${need}KB，超过目标分区总容量 ${tot}KB（无法装入）"
+  fi
+  if [ -n "$free" ] && [ "$free" -lt "$need" ] 2>/dev/null; then
+    avail=$((free + existing))
+    if [ "$avail" -ge "$need" ]; then
+      say "空间检查通过：当前空闲 ${free}KB + 可被覆盖复用的现有占用 ${existing}KB = ${avail}KB ≥ 需求约 ${need}KB"
+    else
+      die "目标分区空间不足: 空闲 ${free}KB（含覆盖复用后 ${avail}KB），需约 ${need}KB（可用 --skip-data 跳过量账本）"
+    fi
   fi
 
   pre_snapshot
   say "开始恢复 → $ROOT   (USB=$USB)"
+  apply_bad=0
   # 顺序：配置 → 面板 → ShellCrash → 数据 → 静态资源(app/panel) → Docker 引擎
+  # 注意：p-etcext 里的 etc/crontabs 不直接整文件覆盖（否则目标机原有的定时任务会被旧备份冲掉，后面的 merge_cron 也成了摆设），
+  # 统一由 merge_cron 逐行合并。
   for g in p-etcext p-monitor p-shellcrash; do
     [ -f "$SET/payload/$g.tar.gz" ] || continue
     say "  解包 $g → $ROOT"
-    tar -xzf "$SET/payload/$g.tar.gz" -C "$ROOT" 2>/dev/null || warn "$g 解包有告警"
+    if [ "$g" = "p-etcext" ]; then
+      tar --exclude='etc/crontabs' --exclude='etc/crontabs/*' -xzf "$SET/payload/$g.tar.gz" -C "$ROOT" 2>/dev/null || { warn "$g 解包失败"; apply_bad=$((apply_bad + 1)); }
+    else
+      tar -xzf "$SET/payload/$g.tar.gz" -C "$ROOT" 2>/dev/null || { warn "$g 解包失败"; apply_bad=$((apply_bad + 1)); }
+    fi
   done
   if [ "$SKIP_DATA" != 1 ] && [ -f "$SET/payload/p-userdata.tar.gz" ]; then
     say "  解包 p-userdata → $ROOT"
-    tar -xzf "$SET/payload/p-userdata.tar.gz" -C "$ROOT" 2>/dev/null || warn "p-userdata 解包有告警"
+    tar -xzf "$SET/payload/p-userdata.tar.gz" -C "$ROOT" 2>/dev/null || { warn "p-userdata 解包失败"; apply_bad=$((apply_bad + 1)); }
   fi
   for g in p-docker-app p-panel; do
     [ -f "$SET/payload/$g.tar.gz" ] || continue
@@ -379,7 +455,8 @@ do_apply() {
   done
 
   if [ ! -f "$DATA/monitor/dashboard.js" ]; then
-    warn "提取结果不在 $DATA/monitor：备份包内路径前缀是 data/，目标目录名必须是 data（当前: $(basename "$DATA")）"
+    printf '[fail] 提取结果不在 %s/monitor（备份内路径前缀是 data/）\n' "$DATA" >&2
+    apply_bad=$((apply_bad + 1))
   fi
   fix_perms
   rewrite_paths
@@ -389,7 +466,10 @@ do_apply() {
   start_services
   restore_docker
   switch_ui
-  verify_live
+  verify_live || apply_bad=$((apply_bad + 1))
+  if [ "$apply_bad" -gt 0 ]; then
+    die "恢复失败：有 $apply_bad 处关键步骤未成功，详见上方 [warn]/[fail] 与 /tmp/restore-*.log"
+  fi
   say "恢复完成。若浏览器仍显示旧界面，请强刷（Ctrl+F5）。"
   say "备份里的 crontab 行已合并，定时任务会在下一个触发点生效。"
   return 0
@@ -398,5 +478,12 @@ do_apply() {
 case "$MODE" in
   check) do_check ;;
   dry)   do_dry ;;
-  apply) do_apply ;;
+  apply)
+    # 防止两次并发 --apply 同时覆盖 /data、crontab 与重建容器
+    if command -v flock >/dev/null 2>&1; then
+      exec 9>/tmp/.restore-apply.lock
+      flock -n 9 || die "已有恢复任务正在执行，请等它完成后再试"
+    fi
+    do_apply
+    ;;
 esac

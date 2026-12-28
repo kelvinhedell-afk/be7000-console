@@ -23,8 +23,12 @@ esac
 AUTH="$HTTP_AUTHORIZATION"
 
 if [ "$REQUEST_METHOD" = "POST" ]; then
-  body=$(cat)
-  curl -s -m 30 -X POST -H "Authorization: $AUTH" -H 'Content-Type: application/json' -d "$body" "http://127.0.0.1:3000$p"
+  bl=${CONTENT_LENGTH:-0}
+  case "$bl" in ""|*[!0-9]*) bl=0 ;; esac
+  [ "$bl" -gt 262144 ] && bl=262144
+  body=""
+  [ "$bl" -gt 0 ] && body=$(head -c "$bl" 2>/dev/null)
+  curl -g -s -m 30 -X POST -H "Authorization: $AUTH" -H 'Content-Type: application/json' -d "$body" "http://127.0.0.1:3000$p"
 else
-  curl -s -m 30 -H "Authorization: $AUTH" "http://127.0.0.1:3000$p"
+  curl -g -s -m 30 -H "Authorization: $AUTH" "http://127.0.0.1:3000$p"
 fi

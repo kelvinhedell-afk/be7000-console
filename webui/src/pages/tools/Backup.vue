@@ -306,12 +306,16 @@ async function testNotify() {
   notifyBusy.value = true; notifyMsg.value = ''; notifyOk.value = false
   try {
     const d = await call('/backup?action=notify', { method: 'POST' })
-    const r = (d && d.result) || {}
-    notifyOk.value = !!(d && d.ok !== false && r.ok !== false)
+    let raw = ''
+    if (d && typeof d.result === 'string') raw = d.result
+    else if (d && d.result && typeof d.result === 'object') raw = JSON.stringify(d.result)
+    let obj = null
+    try { obj = raw ? JSON.parse(raw) : null } catch (e) { obj = null }
+    notifyOk.value = !!(d && d.ok !== false && (!obj || obj.ok !== false))
     if (!notifyOk.value) {
-      const raw = typeof r.resp === 'string' ? r.resp : JSON.stringify(r.resp || '')
       const m = raw.match(/"msg"\s*:\s*"([^"]*)"/) || raw.match(/"data"\s*:\s*"([^"]*)"/)
-      const reason = (m && m[1]) || (r.msg && r.msg) || (d && d.msg) || raw.slice(0, 120) || '未知错误'
+      const clean = raw.replace(/^\[.*?\]\s*/s, '').slice(0, 160)
+      const reason = (m && m[1]) || (d && d.msg) || (obj && obj.msg) || clean || '未知错误'
       notifyMsg.value = '未送达：' + reason
     } else {
       notifyMsg.value = '已发送，请查收微信'
@@ -331,16 +335,29 @@ async function syncNas() {
   try {
     const d = await call('/backup?action=nas', { method: 'POST' })
     if (!d || d.ok === false || d.started === false) { nasMsg.value = (d && d.msg) || '启动失败'; return }
-    let done = false
-    for (let i = 0; i < 240; i++) {
+    let exitCode = null
+    for (let i = 0; i < 360; i++) {
       await new Promise(r => setTimeout(r, 2000))
-      const s = await call('/backup?action=nasstatus')
-      nasLines.value = (s && s.lines) || []
-      if (/备份完成|NAS 同步失败|错误|FAIL|已有备份/.test(nasLines.value.join('\n'))) { done = true; break }
+      try {
+        const s = await call('/backup?action=nasstatus')
+        nasLines.value = (s && s.lines) || []
+        const m = nasLines.value.join('\n').match(/=== EXIT=(\d+) /)
+        if (m) { exitCode = Number(m[1]); break }
+        if (s && s.running === false && i > 2) { exitCode = 0; break }
+      } catch (e) { /* 打包高峰期偶发超时继续等 */ }
     }
-    if (!done) nasMsg.value = '周备仍在后台进行，请稍后刷新查看结果'
+    try { await loadAll() } catch (e) { }
     const g = await call('/backup?action=nas')
     if (g && g.ok) nas.value = g
+    const st = g && g.state
+    if (exitCode === null) {
+      nasMsg.value = '备份与同步仍在后台进行，可稍后点刷新查看结果'
+    } else if (exitCode === 0 && (!st || st.ok !== false)) {
+      nasMsg.value = '完整周备与 NAS 同步已完成'
+    } else {
+      const failLine = [...nasLines.value].reverse().find(l => /失败|FAIL|错误/.test(l)) || ''
+      nasMsg.value = '同步未成功' + (failLine ? '：' + failLine.slice(0, 120) : '（退出码 ' + exitCode + '），详见运行日志')
+    }
   } catch (e) {
     nasMsg.value = '同步失败：' + (e.message || e)
   } finally { nasBusy.value = false }

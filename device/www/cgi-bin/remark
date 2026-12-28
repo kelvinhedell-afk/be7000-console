@@ -51,22 +51,32 @@ emit() {
   printf '}}'
 }
 if [ "$REQUEST_METHOD" = "POST" ]; then
-  qs="$QUERY_STRING"
-  if [ -z "$qs" ]; then
-    len=${CONTENT_LENGTH:-0}
-    [ "$len" -gt 0 ] && qs=$(dd bs=1 count=$len 2>/dev/null)
-  fi
-  mac=$(printf '%s' "$qs" | sed -n 's/.*mac=\([^&]*\).*/\1/p')
+  len=${CONTENT_LENGTH:-0}
+  case "$len" in ""|*[!0-9]*) len=0 ;; esac
+  [ "$len" -gt 16384 ] && len=16384
+  bpart=""
+  [ "$len" -gt 0 ] && bpart=$(head -c "$len" 2>/dev/null | tr '\r\n\000' '   ')
+  # 同时看 body 和 query（k/t 在 query、mac/name_b64 在 body），body 优先
+  qs="$bpart&$QUERY_STRING"
+  mac=$(printf '%s' "$qs" | tr '&' '\n' | sed -n 's/^mac=//p' | head -1)
   # MAC 里的冒号会被 encodeURIComponent 转成 %3A，必须先解码再大写
-  mac=$(urldec "$mac" | tr -d ' ' | tr 'a-f' 'A-F')
-  nb64=$(printf '%s' "$qs" | sed -n 's/.*name_b64=\([^&]*\).*/\1/p')
+  mac=$(urldec "$mac" | tr -d ' \r\n\t' | tr 'a-f' 'A-F')
+  case "$mac" in
+    [0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]) ;;
+    *) printf '{"ok":false,"msg":"invalid mac"}'; exit 0 ;;
+  esac
+  nb64=$(printf '%s' "$qs" | tr '&' '\n' | sed -n 's/^name_b64=//p' | head -1)
   # base64 里的 + / = 会被 encodeURIComponent 转义，这里还原
-  nb64=$(printf '%s' "$nb64" | sed -e 's|%2B|+|g' -e 's|%2F|/|g' -e 's|%3D|=|g' -e 's|%20| |g')
-  [ -z "$mac" ] && { printf '{"ok":false,"msg":"mac required"}'; exit 0; }
+  nb64=$(urldec "$nb64" | tr -d ' \r\n\t')
+  [ -z "$nb64" ] && nb64=$(printf '%s' "$qs" | tr '&' '\n' | sed -n 's/^name_b64=//p' | head -1 | sed -e 's|%2B|+|g' -e 's|%2F|/|g' -e 's|%3D|=|g' -e 's|%20| |g')
   name=""
-  [ -n "$nb64" ] && name=$(printf '%s' "$nb64" | base64 -d 2>/dev/null)
+  if [ -n "$nb64" ]; then
+    # 去除所有控制字符（含 \t \r \n NUL），防止污染 TSV 行结构；限制 60 字节
+    name=$(printf '%s' "$nb64" | base64 -d 2>/dev/null | awk '{ gsub(/[[:cntrl:]]/, ""); printf "%s", $0 }' | cut -c1-60)
+  fi
   umask 077
   TMP=/tmp/remarks.$$
+  trap 'rm -f "$TMP"' EXIT
   awk -F'\t' -v m="$mac" '$1 != m' "$F" > "$TMP"
   [ -n "$name" ] && printf '%s\t%s\n' "$mac" "$name" >> "$TMP"
   mv "$TMP" "$F"

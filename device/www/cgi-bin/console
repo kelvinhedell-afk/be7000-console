@@ -27,8 +27,12 @@ if [ "$code" != "200" ]; then
 fi
 printf '\r\n'
 
-body=$(cat)
-b64=$(printf '%s' "$body" | sed -n 's/^cmd=//p' | sed -e 's/%2B/+/g' -e 's/%2F/\//g' -e 's/%3D/=/g')
+bl=${CONTENT_LENGTH:-0}
+case "$bl" in ""|*[!0-9]*) bl=0 ;; esac
+[ "$bl" -gt 65536 ] && bl=65536
+body=""
+[ "$bl" -gt 0 ] && body=$(head -c "$bl" 2>/dev/null)
+b64=$(printf '%s' "$body" | tr '&' '\n' | sed -n 's/^cmd=//p' | head -1 | sed -e 's/%2B/+/g' -e 's/%2F/\//g' -e 's/%3D/=/g' -e 's/%2b/+/g' -e 's/%2f/\//g' -e 's/%3d/=/g')
 cmd=$(printf '%s' "$b64" | base64 -d 2>/dev/null)
 if [ -z "$cmd" ]; then
   printf '{"ok":false,"msg":"empty command"}'

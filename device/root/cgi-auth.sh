@@ -4,6 +4,9 @@
 # path; direct clients may still use Authorization: Bearer <token>.
 umask 077
 
+# 非 cron 通道的 crond 看门（crond_guard.sh 内部有原子锁与 30 秒节流，稳态开销 <5ms）
+[ -x /data/monitor/crond_guard.sh ] && /data/monitor/crond_guard.sh
+
 cgi_decode_query_value() {
   printf '%s' "$1" | awk '{
     out = ""
@@ -28,7 +31,7 @@ cgi_token() {
     "Bearer "*) cgi_auth_token=${cgi_auth_token#Bearer } ;;
   esac
   if [ -z "$cgi_auth_token" ]; then
-    cgi_auth_encoded=$(printf '%s' "&${QUERY_STRING:-}&" | sed -n 's/.*&k=\([^&]*\).*/\1/p')
+    cgi_auth_encoded=$(printf '%s' "${QUERY_STRING:-}" | tr '&' '\n' | sed -n 's/^k=//p' | head -1)
     cgi_auth_token=$(cgi_decode_query_value "$cgi_auth_encoded")
   fi
   printf '%s' "$cgi_auth_token"

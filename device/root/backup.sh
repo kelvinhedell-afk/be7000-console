@@ -120,8 +120,11 @@ build_docker_meta() {
       "$DKR" inspect "$c" > "$stage/docker/containers/$c.json" 2>/dev/null
       img=$("$DKR" inspect -f '{{.Config.Image}}' "$c" 2>/dev/null)
       rst=$("$DKR" inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$c" 2>/dev/null)
-      binds=$("$DKR" inspect -f '{{range .HostConfig.Binds}}{{.}} {{end}}' "$c" 2>/dev/null | sed "s#$USB#@@USB@@#g")
-      ports=$("$DKR" inspect -f '{{range $p, $v := .HostConfig.PortBindings}}{{range $v}}{{.HostPort}}:$p {{end}}{{end}}' "$c" 2>/dev/null)
+      nm=$("$DKR" inspect -f '{{.HostConfig.NetworkMode}}' "$c" 2>/dev/null)
+      priv=$("$DKR" inspect -f '{{.HostConfig.Privileged}}' "$c" 2>/dev/null)
+      # binds 逐行输出，避免路径含空格时被 for 拆开；端口去掉 /tcp 后缀（host 网络模式本身无端口映射）
+      binds=$("$DKR" inspect -f '{{range .HostConfig.Binds}}{{.}}{{"\n"}}{{end}}' "$c" 2>/dev/null | sed "s#$USB#@@USB@@#g")
+      ports=$("$DKR" inspect -f '{{range $p, $v := .HostConfig.PortBindings}}{{range $v}}{{.HostPort}}:{{$p}}{{"\n"}}{{end}}{{end}}' "$c" 2>/dev/null | sed 's#/tcp##g; s#/udp##g')
       envs=$("$DKR" inspect -f '{{range .Config.Env}}{{.}}{{"\n"}}{{end}}' "$c" 2>/dev/null)
       {
         printf '#!/bin/sh\n'
@@ -130,8 +133,12 @@ build_docker_meta() {
         printf '"$DOCKER" rm -f %s >/dev/null 2>&1\n' "'$c'"
         printf '"$DOCKER" run -d --name %s' "'$c'"
         [ -n "$rst" ] && [ "$rst" != "no" ] && printf ' --restart %s' "$rst"
-        for b in $binds; do printf ' -v %s' "$b"; done
-        for p in $ports; do printf ' -p %s' "$p"; done
+        [ -n "$nm" ] && [ "$nm" != "default" ] && [ "$nm" != "<nil>" ] && printf ' --network "%s"' "$nm"
+        [ "$priv" = "true" ] && printf ' --privileged'
+        printf '%s\n' "$binds" | while IFS= read -r b; do [ -n "$b" ] && printf ' -v "%s"' "$(printf '%s' "$b" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g; s/`/\\`/g')"; done
+        if [ "$nm" != "host" ]; then
+          printf '%s\n' "$ports" | while IFS= read -r p; do [ -n "$p" ] && printf ' -p "%s"' "$p"; done
+        fi
         printf '%s\n' "$envs" | while IFS= read -r e; do [ -n "$e" ] && printf ' -e "%s"' "$(printf '%s' "$e" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g; s/`/\\`/g')"; done
         printf ' %s\n' "$img"
       } > "$stage/docker/run-$c.sh"
@@ -311,11 +318,16 @@ write_meta() { # $1=tag $2=weekly
   # raw_kb：恢复后会落到 /data 的近似占用（KB），用 du 实测源目录，tar 求和会高估 60%
   raw=0
   for p in data/monitor data/etc data/ssh_persist data/ShellCrash data/userdisk data/logDB etc/crontabs; do
-    [ -e "/$p" ] && raw=$((raw + $(du -sk "/$p" 2>/dev/null | cut -f1)))
+    [ -e "/$p" ] && raw=$((raw + $(du -sk "/$p" 2>/dev/null | awk '{print $1+0}')))
   done
-  printf '{"set":"%s","tag":"%s","weekly":%s,"host":"%s","firmware":"%s","arch":"%s","at":"%s","ver":"%s","usb":"%s","docker":"%s","docker_root":"%s","data":"%s","keep_daily":%s,"keep_weekly":%s,"raw_kb":%s}\n' \
+  # ud_kb：仅 p-userdata 对应的 /data 占用，--skip-data 时恢复空间预估要扣除它
+  ud=0
+  for p in data/userdisk data/logDB; do
+    [ -e "/$p" ] && ud=$((ud + $(du -sk "/$p" 2>/dev/null | awk '{print $1+0}')))
+  done
+  printf '{"set":"%s","tag":"%s","weekly":%s,"host":"%s","firmware":"%s","arch":"%s","at":"%s","ver":"%s","usb":"%s","docker":"%s","docker_root":"%s","data":"%s","keep_daily":%s,"keep_weekly":%s,"raw_kb":%s,"ud_kb":%s}\n' \
     "$NAME" "$1" "$2" "$HOST" "${FW:-unknown}" "$(uname -m)" "$START_AT" "$VER" \
-    "$USB" "$DKR" "$DROOT" "$DATA" "$KEEP_DAILY" "$KEEP_WEEKLY" "$raw" > "$SET/meta.json"
+    "$USB" "$DKR" "$DROOT" "$DATA" "$KEEP_DAILY" "$KEEP_WEEKLY" "$raw" "$ud" > "$SET/meta.json"
   collect_cron > "$SET/cron.lines"
   collect_cron > "$SET/restore/cron.lines" 2>/dev/null
 }
@@ -350,7 +362,7 @@ verify_set() { # $1=备份集目录 $2=full|fast
   all="$work/listing"
   : > "$all"
   for f in "$set"/payload/*.tar.gz; do tar -tzf "$f" 2>/dev/null >> "$all"; done
-need="data/monitor/dashboard.js data/monitor/selftest.sh data/monitor/ensure.sh data/monitor/acct.sh data/monitor/ctmon.sh data/monitor/miot.sh data/monitor/backup.sh data/monitor/backup_restore.sh data/monitor/www/agh.html data/monitor/www/cgi-bin/live data/monitor/www/cgi-bin/selftest data/monitor/www/cgi-bin/backup data/monitor/www/cgi-bin/clients data/monitor/www/cgi-bin/apps data/monitor/www/cgi-bin/flow data/monitor/www/cgi-bin/compose data/monitor/www/cgi-bin/console data/ssh_persist/init.sh data/ssh_persist/authorized_keys data/ShellCrash/config.yaml etc/crontabs/root"
+need="data/monitor/dashboard.js data/monitor/selftest.sh data/monitor/ensure.sh data/monitor/acct.sh data/monitor/ctmon.sh data/monitor/miot.sh data/monitor/backup.sh data/monitor/backup_restore.sh data/monitor/crond_guard.sh data/monitor/policy.sh data/monitor/www/agh.html data/monitor/www/cgi-bin/live data/monitor/www/cgi-bin/selftest data/monitor/www/cgi-bin/backup data/monitor/www/cgi-bin/clients data/monitor/www/cgi-bin/apps data/monitor/www/cgi-bin/flow data/monitor/www/cgi-bin/compose data/monitor/www/cgi-bin/console data/monitor/www/cgi-bin/policy data/monitor/www/cgi-bin/remark data/ssh_persist/init.sh data/ssh_persist/authorized_keys data/ShellCrash/config.yaml etc/crontabs/root"
   miss=""; nc=0
   for p in $need; do
     nc=$((nc + 1))
@@ -374,15 +386,18 @@ need="data/monitor/dashboard.js data/monitor/selftest.sh data/monitor/ensure.sh 
     fi
   fi
 
-  # 3. 恢复演练：解包全部 payload（不只是 3 组），校验脚本语法与容器定义
+    # 3. 恢复演练：解包落到 /data 与 docker 元数据的组，校验脚本语法与容器定义
+    # 镜像(p-images ~85MB→数百MB)与引擎(p-docker-engine ~70MB)不在这里整包展开：
+    # 第 1 步已对它们做过 md5 + gzip -t + 成员数核对，展开既慢又无 .sh/.json 可查。
   if [ "$mode" = "full" ]; then
     ex="$work/root"; mkdir -p "$ex"
     xbad=""; xn=0
     for f in "$set"/payload/*.tar.gz; do
       [ -f "$f" ] || continue
+      case "$(basename "$f")" in p-images.tar.gz|p-docker-engine.tar.gz) continue ;; esac
       if tar -xzf "$f" -C "$ex" 2>/dev/null; then xn=$((xn + 1)); else xbad="$xbad $(basename "$f")"; fi
     done
-    [ -z "$xbad" ] && additem extract true "$xn 组全部解开" || { additem extract false "解包失败:$xbad"; ok=0; }
+    [ -z "$xbad" ] && additem extract true "$xn 组全部解开（镜像/引擎已做哈希与gzip核对）" || { additem extract false "解包失败:$xbad"; ok=0; }
     syn=""
     for s in $(find "$ex/data/monitor" -maxdepth 2 -name '*.sh' -type f 2>/dev/null); do
       sh -n "$s" 2>/dev/null || syn="$syn $(basename "$s")"
@@ -455,8 +470,16 @@ do_run() {
   if [ "$(date +%u)" = "7" ] || [ "${BE_WEEKLY:-0}" = "1" ]; then weekly=1; fi
   START_AT=$(now)
   T0=$(date +%s)
-  NAME="set-$(date +%Y%m%d-%H%M)"
-  [ "$weekly" = "1" ] && NAME="$NAME-w"
+  BASE="set-$(date +%Y%m%d-%H%M)"
+  WS=""
+  [ "$weekly" = "1" ] && WS="-w"
+  # 同一分钟内连跑两次时自动加序号，避免两个备份集共用目录互相污染 / index.tsv 重名
+  NAME="$BASE$WS"
+  k=2
+  while [ -e "$BK/$NAME" ]; do
+    NAME="${BASE}-$k$WS"
+    k=$((k + 1))
+  done
   SET="$BK/$NAME"
   TMP="$BK/.tmp-$NAME"
   rm -rf "$TMP"; mkdir -p "$TMP" "$SET/payload" "$SET/restore"
@@ -510,7 +533,12 @@ do_run() {
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$NAME" "$tag" "$START_AT" "$total" "$(ls -1 "$SET"/payload/*.tar.gz | wc -l | tr -d ' ')" \
     "$([ "$VOK" = 1 ] && echo ok || echo fail)" "$dur" "$(du -sk "$SET" | cut -f1)" >> "$IDX"
-  ln -sfn "$SET" "$BK/latest" 2>/dev/null
+  if [ "$VOK" = 1 ]; then
+    ln -sfn "$SET" "$BK/latest" 2>/dev/null
+  else
+    log "verify failed: keep latest unchanged"
+    say "警告：本套备份校验未通过，latest 保持指向上一套合格备份"
+  fi
   printf '{"running":false,"phase":"done","set":"%s","started":"%s","dur":%s,"bytes":%s,"verify":%s,"weekly":%s}\n' \
     "$NAME" "$START_AT" "$dur" "$total" "$VS" "$weekly" > "$STATUS"
   rm -rf "$TMP"

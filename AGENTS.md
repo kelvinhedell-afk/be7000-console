@@ -162,6 +162,14 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 | 「正在访问」只有两三个应用 / 全是 `ipw.cn` 这类域名 | 错把 AdGuard DNS 日志当访问记录；应用按「首个命中」归属 | 用 `/cgi-bin/visits` 的真实连接 + `apps.js` 的最长后缀。见 [docs/VISITS.md](docs/VISITS.md) |
 | 视频走了却统计不到流量（QUIC） | Clash 只稳定记录 TCP，UDP/443 可能不在 `/connections` 里 | `visits` 内置 conntrack 兜底（读取 `/proc/net/nf_conntrack`，不建规则），并且跳过 Clash 已统计的 UDP 会话，避免重复计数。见 [docs/VISITS.md §7](docs/VISITS.md) |
 | 「用户流量 Top8」只有 MB 级，网关却几 GB | 小米原厂固件硬件加速（`qca_nss_sfe` / `qca_nss_ppe` / `ecm`）把已建立转发流卸载出 netfilter，`iptables FORWARD` 的 XQ 计数只数到慢路径首包；Clash 的 REDIRECT 也不经过 FORWARD | 设备流量用 `ctmon.sh`（读 `/proc/net/nf_conntrack` 字节增量），`acct.sh`/`rate.sh`/`clients`/`flow`/`live` 都改读它；别再用 iptables XQ 链计数。见 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) |
+| `crond` 报 `user root: parse error at 7` 后退出 | ShellCrash 等插件往 crontab 写星期 `7`（BusyBox crond 只认 `0-6`）；报错里的 `7` 是**第 7 条非注释任务序号**，不是文件第 7 行。本机 BusyBox crond 启动解析耗时约 15 s，期间收到 SIGTERM 也会以 `parse error` 退出（bisect 极易误判到前面的行） | `crond_guard.sh` 自动把第 5 列 `7` 折为 `0`；ensure.sh 与 cgi-auth.sh 双通道调用 |
+| crond 死了所有定时任务停摆，且 ensure.sh 也救不回来 | `/etc/init.d/cron` 默认**没配 procd respawn**；crond 一死，cron 驱动的看门狗（ensure.sh）也没机会跑。另外**本机 BusyBox crond 收到 SIGHUP 会直接退出**（绝不能 `killall -HUP crond`） | `crond_guard.sh` 挂在 **CGI 公共鉴权 `cgi-auth.sh`**（非 cron 通道，原子锁 + 30 s 节流）上：补 `procd_set_param respawn 3600 5 0`、拉起死掉的 crond、重载一律用 `/etc/init.d/cron restart` |
+| `awk: bad regex '[': Missing ']'`（脚本一执行参数全变空） | BusyBox awk 正则里**不支持 `\000` 八进制 NUL**（会截断字符类变成未闭合的 `[`） | 去控制字符一律用 `gsub(/[[:cntrl:]]/, "")`，不要在 awk 正则里写 `\000` |
+| `awk: Call to undefined function`（明明函数定义了，或根本没有该函数） | BusyBox awk 把 **`变量 (三元表达式)`** 解析成函数调用 `变量(...)`；另外函数体内 `else if (x ~ /正则/)` 紧贴字符串反斜杠转义时也触发其解析器 bug | 三元拼接拆成 `if (c>0) s = s ","`；JSON 转义用纯 `gsub` 函数（先 cntrl、再 `\`、再 `"`） |
+| 策略规则第一次生效，之后改规则/删规则 iptables 全不更新 | `policy.sh` 用 `iptables-restore -n` 但文件里写了 `-N XQPOL`：`-N` 在链已存在时返回 `iptables-restore: line 2 failed` 整批回滚，又因 `2>/dev/null` 看不到报错 | `iptables-restore` 文件里用 `:XQPOL - [0:0]` 声明链 + `-F XQPOL` 清空，绝不用 `-N` |
+| 「设置备注」返回 `invalid mac` | `remark` CGI 只在 `QUERY_STRING` 为空时才读 POST body；但前端 `cgiFetch` 会把 `?k=...&t=...` 放 query，导致 body 里的 `mac` 永远读不到 | POST 参数解析必须**同时合并 body 和 query**（body 优先） |
+| 删除一个自定义应用，结果全没了 | `grep -v "^$id|"` 未转义正则，`id=user_*` 被当成 `user` 后跟任意个 `_` | 删除 id 先过白名单 `case "$id" in user_[A-Za-z0-9_-]*)`（且拒绝其它正则元字符） |
+| 用 PowerShell 5.1 跑测试/部署脚本乱码或报「缺少字符串终止符」 | PS 5.1 把**无 BOM 的 UTF-8 `.ps1` 当 GBK 读**，中文字面量解码成乱码甚至含 `'` 破坏语法；`-Cmd "..."` 里的 `$(date ...)` 和 `>` 会被本地 PowerShell 先执行/重定向 | `.ps1` 里不写中文字面量（用 `[char[]](0x...)` 构造），中文内容比对用 base64；设备 shell 一律写 `.sh` 文件用 `_console.ps1 -File` 跑 |
 
 ---
 

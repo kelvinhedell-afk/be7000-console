@@ -33,11 +33,16 @@ printf '\r\n'
 esc() { printf '%s' "$1" | tr -d '\000-\011\013-\037\177' | awk '{ gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); printf "%s\\n", $0 }'; }
 
 body=""
-if [ "$REQUEST_METHOD" = "POST" ]; then body=$(cat); fi
+if [ "$REQUEST_METHOD" = "POST" ]; then
+  bl=${CONTENT_LENGTH:-0}
+  case "$bl" in ""|*[!0-9]*) bl=0 ;; esac
+  [ "$bl" -gt 262144 ] && bl=262144
+  [ "$bl" -gt 0 ] && body=$(head -c "$bl" 2>/dev/null)
+fi
 
 param() {
-  v=$(printf '%s' "$body" | sed -n "s/.*$1=\([^&]*\).*/\1/p")
-  if [ -z "$v" ]; then v=$(printf '%s' "$QUERY_STRING" | sed -n "s/.*$1=\([^&]*\).*/\1/p"); fi
+  v=$(printf '%s' "$body" | tr '&' '\n' | sed -n "s/^$1=//p" | head -1)
+  if [ -z "$v" ]; then v=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n "s/^$1=//p" | head -1); fi
   printf '%s' "$v"
 }
 
@@ -45,9 +50,24 @@ decode_yaml() {
   printf '%s' "$1" | sed -e 's/%2B/+/g' -e 's/%2F/\//g' -e 's/%3D/=/g' | base64 -d 2>/dev/null
 }
 
-action=$(param action)
-proj=$(param proj)
-case "$proj" in ""|*..*|*/*) proj="" ;; esac
+urldecode() {
+  printf '%s' "$1" | awk '{
+    out = ""
+    for (i = 1; i <= length($0); i++) {
+      c = substr($0, i, 1)
+      if (c == "%") {
+        h = toupper(substr($0, i + 1, 2))
+        v = index("0123456789ABCDEF", substr(h, 1, 1)) - 1
+        w = index("0123456789ABCDEF", substr(h, 2, 1)) - 1
+        if (v >= 0 && w >= 0) { out = out sprintf("%c", v * 16 + w); i += 2 } else { out = out c }
+      } else if (c == "+") { out = out " " } else { out = out c }
+    }
+    printf "%s", out
+  }'
+}
+action=$(urldecode "$(param action)")
+proj=$(urldecode "$(param proj)")
+case "$proj" in ""|.|..|.*|*..*|*/*|*[!A-Za-z0-9_.-]*) proj="" ;; esac
 dir="$ROOT/$proj"
 
 case "$action" in
@@ -107,6 +127,7 @@ case "$action" in
     ;;
 
   up|down|restart|pull)
+    [ "$REQUEST_METHOD" = "POST" ] || { printf '{"ok":false,"msg":"需要 POST"}'; exit 0; }
     if [ -z "$proj" ] || [ ! -f "$dir/docker-compose.yml" ]; then printf '{"ok":false,"msg":"not found"}'; exit 0; fi
     case "$action" in
       up) out=$(cd "$dir" && "$DC" up -d 2>&1); code=$? ;;
@@ -119,6 +140,7 @@ case "$action" in
     ;;
 
   save)
+    [ "$REQUEST_METHOD" = "POST" ] || { printf '{"ok":false,"msg":"需要 POST"}'; exit 0; }
     if [ -z "$proj" ] || [ ! -f "$dir/docker-compose.yml" ]; then printf '{"ok":false,"msg":"not found"}'; exit 0; fi
     content=$(decode_yaml "$(param yaml)")
     if [ -z "$content" ]; then printf '{"ok":false,"msg":"empty yaml"}'; exit 0; fi
@@ -127,12 +149,14 @@ case "$action" in
     ;;
 
   create)
-    name=$(param name)
-    start=$(param start)
-    dsel=$(param dir)
+    [ "$REQUEST_METHOD" = "POST" ] || { printf '{"ok":false,"msg":"需要 POST"}'; exit 0; }
+    name=$(urldecode "$(param name)")
+    [ -z "$name" ] && name=$(urldecode "$(param proj)")
+    start=$(urldecode "$(param start)")
+    dsel=$(urldecode "$(param dir)")
     case "$name" in ""|*[!a-zA-Z0-9_-]*) printf '{"ok":false,"msg":"invalid name"}'; exit 0 ;; esac
     [ -z "$dsel" ] && dsel="$name"
-    case "$dsel" in ""|*..*|*/*) printf '{"ok":false,"msg":"invalid dir"}'; exit 0 ;; esac
+    case "$dsel" in ""|.|..|.*|*..*|*/*) printf '{"ok":false,"msg":"invalid dir"}'; exit 0 ;; esac
     ndir="$ROOT/$dsel"
     mkdir -p "$ndir" || { printf '{"ok":false,"msg":"mkdir failed"}'; exit 0; }
     if [ ! -f "$ndir/docker-compose.yml" ]; then
@@ -149,6 +173,7 @@ case "$action" in
     ;;
 
   delete)
+    [ "$REQUEST_METHOD" = "POST" ] || { printf '{"ok":false,"msg":"需要 POST"}'; exit 0; }
     if [ -z "$proj" ] || [ ! -f "$dir/docker-compose.yml" ]; then printf '{"ok":false,"msg":"not found"}'; exit 0; fi
     out=$(cd "$dir" && "$DC" down 2>&1)
     rm -rf "$dir"

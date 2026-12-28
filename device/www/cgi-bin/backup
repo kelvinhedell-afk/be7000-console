@@ -18,8 +18,7 @@ fi
 # download 要流式输出二进制，不能先发 JSON 头；先记住动作类型
 act0=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^action=\([^&]*\).*/\1/p' | head -1)
 
-# ---------- 鉴权（与 /cgi-bin/selftest 同一套；下载链接可用 ?tk=<token>）
-----------
+# ---------- 鉴权（与 /cgi-bin/selftest 同一套；下载链接可用 ?tk=<token>）----------
 . /data/monitor/cgi-auth.sh
 tok=$(cgi_token)
 if [ -z "$tok" ]; then
@@ -49,13 +48,17 @@ if [ $ok -ne 1 ]; then
 fi
 
 # ---------- 参数 ----------
-param() {
-  echo "$QS" | tr '&' '\n' | sed -n "s/^$1=\([^&]*\).*/\1/p" | head -1 | sed 's/%20/ /g'
+urldec() { # 完整百分号解码（+ 还原为空格）
+  printf '%s' "$1" | lua -e 'local s=io.read("*a"):gsub("%+"," "); s=s:gsub("%%(%x%x)",function(h) return string.char(tonumber(h,16)) end); io.write(s)'
 }
+param() { # 在 $QS 上先按 & 切分再完整解码，避免把编码后的 & 提前切开
+  printf '%s' "$QS" | tr '&' '\n' | sed -n "s/^$1=\([^&]*\).*/\1/p" | head -1 | { IFS= read -r _v; urldec "$_v"; }
+}
+num() { case "${1:-}" in ''|*[!0-9]*) printf '0' ;; *) printf '%s' "$1" ;; esac; }
 # 注意：POST 的请求体默认被当作「表单正文」读成 QS；upload 动作的请求体是备份包本体，
 # 绝不能读进 QS（否则 tar.gz 会被当成参数解析），所以这里要跳过。
 if [ "$REQUEST_METHOD" = "POST" ] && [ "$act0" != "upload" ]; then
-  QS=$(cat)
+  QS=$(dd bs=4096 2>/dev/null | tr '\000-\037' ' ')
   [ -z "$QS" ] && QS=$QUERY_STRING
 else
   QS=$QUERY_STRING
@@ -83,9 +86,6 @@ IDX=$BK/index.tsv
 ST=$BK/status.json
 
 js_esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\001-\037'; }
-urldec() { # 完整百分号解码（URL 里带 ? & 等字符时必需）
-  printf '%s' "$1" | lua -e 'local s=io.read("*a"):gsub("%+"," "); s=s:gsub("%%(%x%x)",function(h) return string.char(tonumber(h,16)) end); io.write(s)'
-}
 set_of() { # 目录名 -> 绝对目录（支持 backups/ 下与 backups/imported/*/ 下）
   s=$1
   case "$s" in ''|*/*|.*) printf ''; return ;; esac
@@ -99,13 +99,19 @@ set_of() { # 目录名 -> 绝对目录（支持 backups/ 下与 backups/imported
 # 用法：import_tail <导入目录> <来源标签>
 import_tail() {
   _d=$1; _src=$2
-  _sz=$(wc -c < "$_d/upload.tgz" 2>/dev/null)
+  _sz=$(wc -c < "$_d/upload.tgz" 2>/dev/null | tr -d ' \n')
   if [ -z "$_sz" ] || [ "$_sz" -lt 1024 ]; then
     printf '{"ok":false,"msg":"导入内容为空或过小（%s 字节）"}\n' "${_sz:-0}"; rm -rf "$_d"; exit 0
   fi
   if ! tar -tzf "$_d/upload.tgz" >/dev/null 2>&1; then
     printf '{"ok":false,"msg":"不是有效的 tar.gz（%s 字节）"}\n' "$_sz"; rm -rf "$_d"; exit 0
   fi
+  # 路径穿越防护：成员列表只读一遍，拒绝绝对路径与任意 .. 段（uhttpd 以 root 运行）
+  tar -tzf "$_d/upload.tgz" 2>/dev/null > "$_d/.members"
+  if grep -q -E '^/|(^|/)\.\.(/|$)' "$_d/.members"; then
+    printf '{"ok":false,"msg":"压缩包包含非法路径（绝对路径或 ../），已拒绝导入"}\n'; rm -rf "$_d"; exit 0
+  fi
+  rm -f "$_d/.members"
   tar -xzf "$_d/upload.tgz" -C "$_d" 2>/dev/null
   rm -f "$_d/upload.tgz"
   _pay=$(ls -1d "$_d"/*/payload "$_d"/payload 2>/dev/null | head -1)
@@ -114,6 +120,12 @@ import_tail() {
   fi
   _sd=$(dirname "$_pay"); _sn=$(basename "$_sd")
   [ "$_sd" = "$_d" ] && { _sd="$_d"; _sn="up-$(basename "$_d" | sed 's/^up-//')"; }
+  # 软链接逃逸防护：解包后的真实目录必须仍在导入目录内
+  _real_d=$(readlink -f "$_d" 2>/dev/null); _real_sd=$(readlink -f "$_sd" 2>/dev/null)
+  case "$_real_sd" in
+    "$_real_d"/*) : ;;
+    *) printf '{"ok":false,"msg":"备份集路径异常（软链接越界），已清理"}\n'; rm -rf "$_d"; exit 0 ;;
+  esac
   sh /data/monitor/backup.sh verify "$_sd" >/dev/null 2>&1
   _v=fail
   if [ -f "$_sd/verify.json" ] && grep -q '"ok":true' "$_sd/verify.json" 2>/dev/null; then _v=ok; fi
@@ -154,12 +166,13 @@ case "$action" in
     if [ -f "$d/manifest.txt" ]; then
       while IFS='|' read -r g b m c note; do
         [ -n "$g" ] || continue
-        bytes=$((bytes + ${b:-0})); cnt=$((cnt + 1))
-        grp="$grp${grp:+,}{\"name\":\"$(js_esc "$g")\",\"bytes\":${b:-0},\"members\":${c:-0},\"note\":\"$(js_esc "$note")\"}"
+        b=$(num "$b"); c=$(num "$c")
+        bytes=$((bytes + b)); cnt=$((cnt + 1))
+        grp="$grp${grp:+,}{\"name\":\"$(js_esc "$g")\",\"bytes\":$b,\"members\":$c,\"note\":\"$(js_esc "$note")\"}"
       done < "$d/manifest.txt"
     fi
     printf '{"ok":true,"latest":{"set":"%s","at":"%s","weekly":%s,"verify":"%s","bytes":%s,"count":%s,"dur":%s,"groups":[%s],"verifyDetail":%s}}\n' \
-      "$(js_esc "$name")" "$(js_esc "$tin")" "${wk:-0}" "$ver" "$bytes" "$cnt" "$dur" "$grp" \
+      "$(js_esc "$name")" "$(js_esc "$tin")" "$(num "$wk")" "$ver" "$bytes" "$cnt" "$(num "$dur")" "$grp" \
       "$([ -f "$d/verify.json" ] && cat "$d/verify.json" || echo null)"
     ;;
   runs)
@@ -172,7 +185,7 @@ case "$action" in
         [ $first -eq 1 ] || printf ','
         first=0
         printf '{"set":"%s","tag":"%s","at":"%s","bytes":%s,"count":%s,"verify":"%s","dur":%s,"disk":"%s"}' \
-          "$(js_esc "$name")" "$(js_esc "$tag")" "$(js_esc "$at")" "${bytes:-0}" "${cnt:-0}" "${verify:-?}" "${dur:-0}" "$(js_esc "$kb")"
+          "$(js_esc "$name")" "$(js_esc "$tag")" "$(js_esc "$at")" "$(num "$bytes")" "$(num "$cnt")" "$(js_esc "${verify:-?}")" "$(num "$dur")" "$(js_esc "$kb")"
       done
     fi
     printf ']}\n'
@@ -187,7 +200,7 @@ case "$action" in
       [ -n "$g" ] || continue
       [ $first -eq 1 ] || printf ','
       first=0
-      printf '{"name":"%s","bytes":%s,"members":%s,"note":"%s"}' "$(js_esc "$g")" "${b:-0}" "${c:-0}" "$(js_esc "$note")"
+      printf '{"name":"%s","bytes":%s,"members":%s,"note":"%s"}' "$(js_esc "$g")" "$(num "$b")" "$(num "$c")" "$(js_esc "$note")"
     done < "$d/manifest.txt" 2>/dev/null
     printf ']}\n'
     ;;
@@ -214,6 +227,7 @@ case "$action" in
   restorecmd)
     d="$BK/latest"
     [ -L "$d" ] || d=$(ls -1d "$BK"/set-* 2>/dev/null | sort -r | head -1)
+    if [ -z "$d" ]; then printf '{"ok":false,"msg":"还没有可恢复的备份集"}\n'; exit 0; fi
     n=$(basename "$d" 2>/dev/null)
     printf '{"ok":true,"cmd":"sh %s/%s/restore/restore.sh --apply","check":"sh %s/%s/restore/restore.sh --check","set":"%s"}\n' \
       "$(js_esc "$BK")" "$(js_esc "$n")" "$(js_esc "$BK")" "$(js_esc "$n")" "$(js_esc "$n")"
@@ -247,6 +261,9 @@ case "$action" in
     ;;
   rehearse)
     if [ "$REQUEST_METHOD" != "POST" ]; then printf '{"ok":false,"msg":"需要 POST"}\n'; exit 0; fi
+    if ps w 2>/dev/null | grep -q '[r]estore.sh'; then
+      printf '{"ok":false,"msg":"已有恢复或预演任务正在运行，请稍候"}\n'; exit 0
+    fi
     s=$(param set)
     d=$(set_of "$s")
     [ -z "$d" ] && d=$(readlink -f "$BK/latest" 2>/dev/null)
@@ -267,19 +284,20 @@ case "$action" in
     ;;
   import)
     # 从 URL 或本机路径导入备份包：GET/POST 均可（不依赖请求体）
-    src=$(urldec "$(param 'src')")
+    src=$(param 'src')
     if [ -z "$src" ]; then printf '{"ok":false,"msg":"缺少 src（http 地址或 /mnt 下路径）"}\n'; exit 0; fi
     IN="$BK/imported"
     if ! mkdir -p "$IN" 2>/dev/null; then printf '{"ok":false,"msg":"U 盘不可写"}\n'; exit 0; fi
-    d="$IN/up-$(date +%Y%m%d-%H%M%S)"
+    d="$IN/up-$(date +%Y%m%d-%H%M%S)-$$"
     mkdir -p "$d" 2>/dev/null
     case "$src" in
-      /*)
+      /mnt/*)
+        case "$src" in *..*) printf '{"ok":false,"msg":"路径不能包含 .."}\n'; rm -rf "$d"; exit 0 ;; esac
         if [ ! -f "$src" ]; then printf '{"ok":false,"msg":"本机路径不存在：%s"}\n' "$(js_esc "$src")"; rm -rf "$d"; exit 0; fi
         if ! cp "$src" "$d/upload.tgz" 2>/dev/null; then printf '{"ok":false,"msg":"复制失败（检查路径与空间）"}\n'; rm -rf "$d"; exit 0; fi
         ;;
       http://*|https://*)
-        IUSR=$(urldec "$(param usr)"); IPWD=$(urldec "$(param pwd)")
+        IUSR=$(param usr); IPWD=$(param pwd)
         if [ -n "$IUSR" ]; then
           okdl=$(curl -fsSL --connect-timeout 10 --max-time 900 -u "$IUSR:$IPWD" -o "$d/upload.tgz" "$src" 2>/tmp/import.err && echo 1)
         else
@@ -291,7 +309,7 @@ case "$action" in
         fi
         ;;
       *)
-        printf '{"ok":false,"msg":"src 只支持 http(s):// 或 / 开头的本机路径"}\n'; rm -rf "$d"; exit 0
+        printf '{"ok":false,"msg":"src 只支持 http(s):// 或 /mnt/ 下的本机路径"}\n'; rm -rf "$d"; exit 0
         ;;
     esac
     import_tail "$d" "$src"
@@ -311,19 +329,19 @@ case "$action" in
       printf '{"ok":false,"msg":"U 盘空间不足：需要约 %s MB，可用 %s MB"}\n' \
         "$((need / 1024))" "$((avail / 1024))"; exit 0
     fi
-    d="$IN/up-$(date +%Y%m%d-%H%M%S)"
+    d="$IN/up-$(date +%Y%m%d-%H%M%S)-$$"
     mkdir -p "$d" 2>/dev/null
     # 不回自定义响应头（大包上传时 uhttpd 可能把晚到的头当成正文），统一走默认头，
     # 只输出一个 JSON；前端按 JSON 解析，见 Backup.vue 的 startUpload
     if ! dd of="$d/upload.tgz" bs=65536 2>/dev/null; then
       printf '{"ok":false,"msg":"接收中断（写入 U 盘失败）"}\n'; rm -rf "$d"; exit 0
     fi
-    got=$(wc -c < "$d/upload.tgz" 2>/dev/null)
+    got=$(wc -c < "$d/upload.tgz" 2>/dev/null | tr -d ' \n')
     case "$got" in ''|*[!0-9]*) got=0 ;; esac
-    if [ "$got" -lt "$CL" ]; then
-      printf '{"ok":false,"msg":"接收不完整（%s/%s 字节），请重试"}\n' "$got" "$CL"; rm -rf "$d"; exit 0
+    if [ "$got" -ne "$CL" ]; then
+      printf '{"ok":false,"msg":"接收字节数不符（%s/%s 字节），请重试"}\n' "$got" "$CL"; rm -rf "$d"; exit 0
     fi
-    import_tail "$d" "upload:$(urldec "$(param name)")"
+    import_tail "$d" "upload:$(param name)"
     ;;
   apply)
     # 在目标机（本机）正式恢复：POST ?action=apply&set=NAME&confirm=RESTORE
@@ -334,6 +352,14 @@ case "$action" in
       DRYTRIAL) MODE=--dry-run ;;
       *) printf '{"ok":false,"msg":"需要 confirm=RESTORE（正式）或 DRYTRIAL（试运行）"}\n'; exit 0 ;;
     esac
+    if ps w 2>/dev/null | grep -q '[r]estore.sh'; then
+      printf '{"ok":false,"msg":"已有恢复任务正在执行，请勿重复提交"}\n'; exit 0
+    fi
+    if [ "$MODE" = "--apply" ]; then
+      if ps w 2>/dev/null | grep -q '[b]ackup.sh run'; then
+        printf '{"ok":false,"msg":"备份正在运行，为避免互相写盘请先等备份结束"}\n'; exit 0
+      fi
+    fi
     s=$(param set)
     d=$(set_of "$s")
     [ -z "$d" ] && d=$(readlink -f "$BK/latest" 2>/dev/null)
@@ -369,24 +395,32 @@ case "$action" in
     fi
     lt=$(readlink -f "$BK/latest" 2>/dev/null)
     st=null
-    [ -n "$lt" ] && [ -f "$lt/nas.state" ] && st=$(tr -d '\n' < "$lt/nas.state")
+    # 全局 $BK/nas.state 记录最近一次同步结果（含失败态），比只看 latest 那套的 nas.state 更准确
+    if [ -s "$BK/nas.state" ]; then st=$(tr -d '\r\n' < "$BK/nas.state")
+    elif [ -n "$lt" ] && [ -s "$lt/nas.state" ]; then st=$(tr -d '\r\n' < "$lt/nas.state"); fi
+    case "$st" in \{*\}) : ;; *) st=null ;; esac
+    case "$keepd" in ''|*[!0-9]*) keepd=14 ;; esac
+    case "$keepw" in ''|*[!0-9]*) keepw=4 ;; esac
     if [ "$REQUEST_METHOD" = "POST" ]; then
       [ "$en" = "1" ] || { printf '{"ok":false,"msg":"NAS 未启用（nas.conf ENABLED=0）"}\n'; exit 0; }
       if ps w 2>/dev/null | grep -q '[n]as_sync.sh'; then
         printf '{"ok":false,"msg":"正在同步中，请等这次结束"}\n'; exit 0
       fi
       s=$(param set)
+      # 先同步截断并写起始标记，再起后台子任务，杜绝前端读到上一次运行残留的日志
+      : > /tmp/nas-live.log
+      printf '=== START %s ===\n' "$(date '+%F %T')" >> /tmp/nas-live.log
       if [ -z "$s" ] || [ "$s" = "latest" ]; then
         # 面板「立即完整备份并同步」：先做一次周备（含镜像/引擎/静态资源），再自动推 NAS
         if ps w 2>/dev/null | grep -q '[b]ackup.sh run'; then
           printf '{"ok":false,"msg":"已有备份在运行，请等它结束"}\n'; exit 0
         fi
-        ( BE_TAG=manual BE_WEEKLY=1 sh /data/monitor/backup.sh run >/tmp/nas-live.log 2>&1 & )
+        ( BE_TAG=manual BE_WEEKLY=1 sh /data/monitor/backup.sh run >>/tmp/nas-live.log 2>&1; rc=$?; printf '=== EXIT=%s %s ===\n' "$rc" "$(date '+%F %T')" >> /tmp/nas-live.log ) >/dev/null 2>&1 &
         printf '{"ok":true,"started":true,"mode":"weekly"}\n'
       else
         d=$(set_of "$s")
         [ -n "$d" ] && [ -d "$d" ] || { printf '{"ok":false,"msg":"找不到要同步的备份集"}\n'; exit 0; }
-        ( sh /data/monitor/nas_sync.sh "$d" >/tmp/nas-live.log 2>&1 & )
+        ( sh /data/monitor/nas_sync.sh "$d" >>/tmp/nas-live.log 2>&1; rc=$?; printf '=== EXIT=%s %s ===\n' "$rc" "$(date '+%F %T')" >> /tmp/nas-live.log ) >/dev/null 2>&1 &
         printf '{"ok":true,"started":true,"mode":"sync","set":"%s"}\n' "$(js_esc "$(basename "$d")")"
       fi
     else
@@ -405,12 +439,13 @@ case "$action" in
       [ -n "$nt" ] && ntok=1
       npre=$(sed -n 's/^PREFIX=\(.*\)/\1/p' "$NC" | head -1)
       nintv=$(sed -n 's/^MIN_INTERVAL=\(.*\)/\1/p' "$NC" | head -1)
+      case "$nintv" in ''|*[!0-9]*) nintv=3600 ;; esac
     fi
     if [ "$REQUEST_METHOD" = "POST" ]; then
       [ "$ntok" = "1" ] || { printf '{"ok":false,"msg":"还没配置微信 TOKEN：编辑 /data/monitor/notify.conf 的 TOKEN 行"}\n'; exit 0; }
       out=$(sh /data/monitor/notify.sh --test 2>&1)
       case "$out" in *'"ok":true'*) rok=1 ;; *) rok=0 ;; esac
-      printf '{"ok":%s,"result":%s}\n' "$([ "$rok" = 1 ] && echo true || echo false)" "$(printf '%s' "$out" | head -c 400 | tr -d '\n')"
+      printf '{"ok":%s,"result":"%s"}\n' "$([ "$rok" = 1 ] && echo true || echo false)" "$(js_esc "$(printf '%s' "$out" | head -c 400)")"
     else
       nl=null
       [ -f /data/monitor/notify.state ] && nl=$(head -2 /data/monitor/notify.state | tr '\n' '|' | sed 's/|$//;s/"//g')
@@ -425,9 +460,10 @@ case "$action" in
     fi
     ;;
   nasstatus)
-    printf '{"ok":true,"lines":['
+    if ps w 2>/dev/null | grep -qE '[b]ackup\.sh run|[n]as_sync\.sh'; then nrun=true; else nrun=false; fi
+    printf '{"ok":true,"running":%s,"lines":[' "$nrun"
     first=1
-    tail -n 40 /tmp/nas-live.log 2>/dev/null | while IFS='' read -r l; do
+    tail -n 60 /tmp/nas-live.log 2>/dev/null | while IFS='' read -r l; do
       [ -n "$l" ] || continue
       [ $first -eq 1 ] || printf ','
       first=0
@@ -446,7 +482,7 @@ case "$action" in
       printf 'Content-Disposition: attachment; filename="%s"\r\n' "$fname"
       printf 'Cache-Control: no-store\r\n'
       printf '\r\n'
-      tar -czf - -C "$BK" --exclude='backup.log' --exclude='.run.lock' . 2>/dev/null
+      tar --exclude='./backup.log' --exclude='./.run.lock' --exclude='./imported' --exclude='./pre-restore' --exclude='./.nas-tmp.*' --exclude='./.nas-pack-*.tgz' -czf - -C "$BK" . 2>/dev/null
       exit 0
     fi
     d=$(set_of "$s")
@@ -460,7 +496,8 @@ case "$action" in
     printf 'Content-Disposition: attachment; filename="%s"\r\n' "$fname"
     printf 'Cache-Control: no-store\r\n'
     printf '\r\n'
-    tar -czf - -C "$BK" "$(basename "$d")" 2>/dev/null
+    # 注意：d 可能在 $BK/imported/up-xxx/set-xxx，-C 必须用它的父目录而不是 $BK
+    tar -czf - -C "$(dirname "$d")" "$(basename "$d")" 2>/dev/null
     ;;
   *)
     printf '{"ok":false,"msg":"unknown action"}\n'

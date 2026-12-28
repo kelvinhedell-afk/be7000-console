@@ -28,7 +28,8 @@ async function call(action, params, method) {
     opt.body = qs.toString()
   }
   const ctl = new AbortController()
-  const timer = setTimeout(() => ctl.abort(), 30000)
+  const slow = ['up', 'pull', 'restart', 'create'].indexOf(action) >= 0
+  const timer = setTimeout(() => ctl.abort(), slow ? 180000 : 30000)
   try {
     const res = await fetch(url, { ...opt, signal: ctl.signal })
     return await res.json()
@@ -108,10 +109,13 @@ async function remove(name) {
 async function create() {
   if (!form.value.name.trim() || !form.value.yaml.trim()) { error.value = '请填写项目名和 YAML'; return }
   try {
-    const d = await call('create', { proj: form.value.name.trim(), yaml: btoa(unescape(encodeURIComponent(form.value.yaml))) }, 'POST')
+    const nm = form.value.name.trim()
+    const d = await call('create', { name: nm, start: '1', yaml: btoa(unescape(encodeURIComponent(form.value.yaml))) }, 'POST')
     if (d && d.ok === false) { error.value = '创建失败：' + (d.msg || ''); return }
     modal.value = null
     form.value = { name: '', yaml: '' }
+    error.value = ''
+    await new Promise(r => setTimeout(r, 1500))
     await load()
   } catch (e) { error.value = '创建失败：' + e.message }
 }

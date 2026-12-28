@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onActivated } from 'vue'
 
 import { CGI_BASE as CGI, cgiJson } from '../../cgi'
 
@@ -87,21 +87,25 @@ const grouped = computed(() => {
   for (const l of logs.value) (m[l.mod] = m[l.mod] || []).push(l)
   return Object.keys(m).map(k => ({ mod: k, list: m[k] }))
 })
-const failRows = computed(() => logs.value.filter(l => l.ok === false))
+const failRows = computed(() => logs.value.filter(l => l.ok === false && l.sev !== 'P3'))
 const trend = computed(() => runs.value.slice(-14))
 
 function sevClass(sev) {
   return sev === 'P0' ? 'text-danger' : (sev === 'P1' ? 'text-signal' : (sev === 'P2' ? 'text-info' : 'text-faint'))
 }
-function okClass(ok) {
-  return ok === true ? 'text-ok' : (ok === null ? 'text-faint' : 'text-danger')
+function okClass(l) {
+  if (l.ok === true) return 'text-ok'
+  if (l.ok === null) return 'text-faint'
+  return l.sev === 'P3' ? 'text-signal' : 'text-danger'
 }
-function okText(ok) {
-  return ok === true ? '通过' : (ok === null ? '跳过' : '失败')
+function okText(l) {
+  if (l.ok === true) return '通过'
+  if (l.ok === null) return '跳过'
+  return l.sev === 'P3' ? '警告' : '失败'
 }
 function barH(r) { return Math.max(3, Math.round(r * 0.42)) }
 
-onMounted(() => { loadLatest(); loadRuns(); loadLogs(); loadSuggest() })
+onActivated(() => { loadLatest(); loadRuns(); loadLogs(); loadSuggest() })
 </script>
 
 <template>
@@ -195,7 +199,7 @@ onMounted(() => { loadLatest(); loadRuns(); loadLogs(); loadSuggest() })
               <span class="w-7 shrink-0 font-mono text-[10px]" :class="sevClass(l.sev)">{{ l.sev }}</span>
               <span class="flex-1 truncate">{{ l.chk }}</span>
               <span class="text-[10px] text-faint tabular-nums w-[52px] text-right">{{ l.ms }}ms</span>
-              <span class="w-8 text-right text-[11px]" :class="okClass(l.ok)">{{ okText(l.ok) }}</span>
+              <span class="w-8 text-right text-[11px]" :class="okClass(l)">{{ okText(l) }}</span>
             </div>
           </div>
         </div>
