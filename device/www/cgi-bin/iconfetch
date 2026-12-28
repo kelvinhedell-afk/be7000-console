@@ -24,31 +24,54 @@ fi
 if [ $ok -ne 1 ]; then
   if [ -n "$tok" ]; then
     c=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
-    if [ "$c" = "200" ]; then ok=1; printf '%s\t%s\n' "$now" "$tok" > "$AUTH"; fi
+    if [ "$c" = "200" ]; then ok=1; ( umask 077; printf '%s\t%s\n' "$now" "$tok" > "$AUTH.$$" && mv -f "$AUTH.$$" "$AUTH" ); fi
   fi
 fi
 if [ $ok -ne 1 ]; then printf 'Status: 401 Unauthorized\r\n\r\n'; printf '{"ok":false,"code":401}'; exit 0; fi
 printf '\r\n'
 
-APPS=/data/monitor/apps.tsv
-CUSTOM=/data/monitor/custom-apps.tsv
+MON=/data/monitor
+APPS=$MON/apps.tsv
+CUSTOM=$MON/custom-apps.tsv
 touch "$CUSTOM" 2>/dev/null
-ICONS=/data/monitor/www/icons
-OKF=/data/monitor/icons_ok.txt
-FLAG=/data/monitor/icon_auto
-touch "$OKF" 2>/dev/null
-action=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*action=\([a-z]*\).*/\1/p')
-limit=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*limit=\([0-9]*\).*/\1/p')
-on=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*on=\([01]\).*/\1/p')
-[ -z "$limit" ] && limit=8
-[ "$limit" -gt 30 ] && limit=30
+ICONS=$MON/www/icons
+FLAG=$MON/icon_auto
+# 注意：绝不要在这里 touch $FLAG（否则任何 status 轮询都会把用户关掉的开关重新打开）
 
-total=$(cat "$APPS" "$CUSTOM" 2>/dev/null | wc -l)
-have=$(ls "$ICONS" 2>/dev/null | wc -l)
+action=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^action=//p' | head -1)
+id=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^id=//p' | head -1)
+force=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^force=//p' | head -1)
+bg=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^bg=//p' | head -1)
+limit=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^limit=//p' | head -1)
+on=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^on=//p' | head -1)
+case "$limit" in ''|*[!0-9]*) limit=8 ;; esac
+[ "$limit" -gt 25 ] && limit=25
+
+# 精确统计「当前特征库引用到的图标」：total = 去重 id 数，have = 其中有有效图标文件的 id 数
+stats=$(awk -F'|' -v dir="$ICONS" '
+  $1 != "" && !seen[$1]++ { c++ }
+  END { print c + 0 }
+' "$APPS" "$CUSTOM")
+total=$stats
+have=0
+for aid in $(awk -F'|' '$1!="" && !seen[$1]++{print $1}' "$APPS" "$CUSTOM"); do
+  [ -s "$ICONS/$aid.png" ] && have=$((have + 1))
+done
+
+progress='{"running":false,"done":0,"total":0,"changed":0,"same":0,"fail":0}'
+[ -f "$MON/iconfix/progress.json" ] && progress=$(head -1 "$MON/iconfix/progress.json")
 
 if [ "$action" = "status" ]; then
   auto=0; [ -f "$FLAG" ] && auto=1
-  printf '{"ok":true,"total":%s,"have":%s,"auto":%s}' "$total" "$have" "$auto"
+  running=$(printf '%s' "$progress" | sed -n 's/.*"running":\([a-z]*\).*/\1/p')
+  if [ "$running" = "true" ] && ! ps w | grep -q '[i]confi[x].sh'; then running=false; fi
+  [ "$running" = "true" ] && r=true || r=false
+  p_done=$(printf '%s' "$progress" | sed -n 's/.*"done":\([0-9]*\).*/\1/p'); [ -z "$p_done" ] && p_done=0
+  p_total=$(printf '%s' "$progress" | sed -n 's/.*"total":\([0-9]*\).*/\1/p'); [ -z "$p_total" ] && p_total=0
+  p_chg=$(printf '%s' "$progress" | sed -n 's/.*"changed":\([0-9]*\).*/\1/p'); [ -z "$p_chg" ] && p_chg=0
+  p_fail=$(printf '%s' "$progress" | sed -n 's/.*"fail":\([0-9]*\).*/\1/p'); [ -z "$p_fail" ] && p_fail=0
+  printf '{"ok":true,"total":%s,"have":%s,"auto":%s,"fixRunning":%s,"fixDone":%s,"fixTotal":%s,"fixChanged":%s,"fixFail":%s}\n' \
+    "$total" "$have" "$auto" "$r" "$p_done" "$p_total" "$p_chg" "$p_fail"
   exit 0
 fi
 
@@ -60,34 +83,50 @@ if [ "$action" = "auto" ]; then
 fi
 
 if [ "$action" = "one" ]; then
-  id=$(printf '%s' "$QUERY_STRING" | sed -n 's/.*id=\([^&]*\).*/\1/p')
-  if /data/monitor/ifetch.sh "$id" >/dev/null 2>&1; then
-    printf '{"ok":true,"id":"%s","fetched":true}' "$id"
+  case "$id" in ""|*[!A-Za-z0-9_.-]*) printf '{"ok":false,"msg":"bad id"}'; exit 0 ;; esac
+  if [ "$force" = "1" ]; then
+    res=$("$MON/ifetch.sh" "$id" force 2>/dev/null)
   else
-    printf '{"ok":true,"id":"%s","fetched":false}' "$id"
+    res=$("$MON/ifetch.sh" "$id" 2>/dev/null)
+  fi
+  rc=$?
+  okf=false; [ "$rc" -eq 0 ] && okf=true
+  [ -z "$res" ] && res=$(awk -F'|' -v i="$id" '$1==i{print $2; exit}' "$MON/icons_src.tsv" 2>/dev/null)
+  printf '{"ok":%s,"id":"%s","fetched":%s,"src":"%s"}' "$okf" "$id" "$okf" "$res"
+  exit 0
+fi
+
+# action=fix：默认后台全量核对（bg=1 或未指定），如需单次小批同步跑传 sync=1
+sync=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^sync=//p' | head -1)
+if [ "$action" = "fix" ]; then
+  if [ "$sync" = "1" ]; then
+    "$MON/iconfix.sh" --batch "$limit"
+    exit 0
+  fi
+  if [ -d /tmp/.iconfix_all.lock ] || ps w | grep -q '[i]confi[x].sh'; then
+    printf '{"ok":true,"started":false,"msg":"already running"}'
+  else
+    # 用户点「全量核对」就是要把当前库里所有图标重核一遍，先 --restart 清游标再 --all
+    ( "$MON/iconfix.sh" --restart >/dev/null 2>&1; "$MON/iconfix.sh" --all >/dev/null 2>&1 & )
+    printf '{"ok":true,"started":true}'
   fi
   exit 0
 fi
 
-# batch
+# 默认 batch：只为缺图标的条目补图标（绝不 force 覆盖好图标）
 updated=0; failed=0; n=0
-for id in $(awk -F'|' '{print $1}' "$APPS" "$CUSTOM"); do
-  grep -qx "$id" "$OKF" 2>/dev/null && continue
-  if [ -f "$ICONS/$id.png" ]; then
-    case "$id" in
-      v*) if /data/monitor/ifetch.sh "$id" force >/dev/null 2>&1; then echo "$id" >> "$OKF"; updated=$((updated + 1)); else failed=$((failed + 1)); fi ;;
-      *) echo "$id" >> "$OKF" ;;
-    esac
-  else
-    if /data/monitor/ifetch.sh "$id" >/dev/null 2>&1; then echo "$id" >> "$OKF"; updated=$((updated + 1)); else failed=$((failed + 1)); fi
-  fi
+for aid in $(awk -F'|' '$1!="" && !seen[$1]++{print $1}' "$APPS" "$CUSTOM"); do
+  [ -s "$ICONS/$aid.png" ] && continue
+  if "$MON/ifetch.sh" "$aid" >/dev/null 2>&1; then updated=$((updated + 1)); else failed=$((failed + 1)); fi
   n=$((n + 1))
-  [ $n -ge "$limit" ] && break
-  sleep 1
+  [ "$n" -ge "$limit" ] && break
 done
 remaining=0
-for id in $(awk -F'|' '{print $1}' "$APPS" "$CUSTOM"); do
-  grep -qx "$id" "$OKF" 2>/dev/null || remaining=$((remaining + 1))
+for aid in $(awk -F'|' '$1!="" && !seen[$1]++{print $1}' "$APPS" "$CUSTOM"); do
+  [ -s "$ICONS/$aid.png" ] || remaining=$((remaining + 1))
 done
-have=$(ls "$ICONS" 2>/dev/null | wc -l)
+have=0
+for aid in $(awk -F'|' '$1!="" && !seen[$1]++{print $1}' "$APPS" "$CUSTOM"); do
+  [ -s "$ICONS/$aid.png" ] && have=$((have + 1))
+done
 printf '{"ok":true,"updated":%s,"failed":%s,"remaining":%s,"have":%s,"total":%s}' "$updated" "$failed" "$remaining" "$have" "$total"

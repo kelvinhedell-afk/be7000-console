@@ -70,7 +70,7 @@ Rust 渐进迁移及当前 `metrics` 试点见 [RUST_MIGRATION.md](RUST_MIGRATIO
 
 **为什么图标和 zash 放 U 盘？** `/data` 只有 21 MB（`ubi1:cfg` 分区），图标库 7.3 MB + zash 5.3 MB 会吃掉一半。迁到 U 盘并用软链指回来，`/data` 从 3.8 MB 用时降到 152 KB。
 
-## 5 cron 表（15 条）
+## 5 cron 表（12 条）
 
 | 频率 | 脚本 | 作用 |
 | --- | --- | --- |
@@ -81,12 +81,9 @@ Rust 渐进迁移及当前 `metrics` 试点见 [RUST_MIGRATION.md](RUST_MIGRATIO
 | `*` | `wanstat.sh` | 外网状态采样 |
 | `*/10` | `devnames.sh` | 设备名刷新 |
 | `*/5` | `docker-guard.sh` | 容器守护 |
-| `20 4` | `yyb_crawl.sh` | 应用图标抓取 |
-| `40 4` | `icon_audit.sh 40` | 图标审计（每批 40） |
 | `*/5` | `ctmon.sh` | 逐设备流量计量（conntrack，含 IPv6；已取代 iptables XQ 链与 acct6.sh） |
-| `30 5` | `audit_cats.sh 80` | 应用分类审计 |
-| `40 5` | `recat.sh custom` | 自定义分类重算 |
-| `10 6` | `selftest.sh` | 每日自检（53 项） |
+| `30 5` | `recat.sh all 120` | 特征库分类按包名校准（每日限量 120 项，`lib_overrides.tsv` 人工锁优先） |
+| `10 6` | `selftest.sh` | 每日自检（55 项） |
 | `*/15` | `miot.sh 4` | 米家设备同步 |
 | `35 3` | `backup.sh run` | 每日备份 → U 盘 → NAS |
 

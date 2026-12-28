@@ -360,11 +360,16 @@ add_cron "*/2 * * * * $MONITOR/ttyd-up.sh"         "monitor/ttyd-up.sh"
 add_cron "* * * * * $MONITOR/wanstat.sh"           "monitor/wanstat.sh"
 add_cron "*/10 * * * * $MONITOR/devnames.sh"       "monitor/devnames.sh"
 add_cron "*/5 * * * * $MONITOR/docker-guard.sh"    "monitor/docker-guard.sh"
-add_cron "20 4 * * * $MONITOR/yyb_crawl.sh"        "monitor/yyb_crawl.sh"
-add_cron "40 4 * * * $MONITOR/icon_audit.sh 40"    "monitor/icon_audit.sh"
 add_cron "*/5 * * * * $MONITOR/ctmon.sh"           "monitor/ctmon.sh"
-add_cron "30 5 * * * $MONITOR/audit_cats.sh 80"    "monitor/audit_cats.sh"
-add_cron "40 5 * * * $MONITOR/recat.sh custom"     "monitor/recat.sh"
+# 特征库分类每天校准一次（recat 只按包名核对官方分类，绝不动图标；旧 yyb_crawl/强制 icon_audit 已停用）
+add_cron "30 5 * * * $MONITOR/recat.sh all 120"    "monitor/recat.sh"
+if [ "$DRY" = 0 ] && [ -f "$CRON" ]; then
+	# 清理历史遗留的错误图标覆盖 / 应用宝相似推荐灌库任务
+	TMPC="$CRON.clean.$$"
+	grep -v -e 'yyb_crawl.sh' -e 'icon_audit.sh' -e 'audit_cats.sh' -e 'recat.sh custom' "$CRON" > "$TMPC" 2>/dev/null
+	cat "$TMPC" > "$CRON"
+	rm -f "$TMPC"
+fi
 add_cron "10 6 * * * $MONITOR/selftest.sh"         "monitor/selftest.sh"
 add_cron "*/15 * * * * $MONITOR/miot.sh 4"         "monitor/miot.sh"
 add_cron "35 3 * * * $MONITOR/backup.sh run"       "monitor/backup.sh"

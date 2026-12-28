@@ -28,12 +28,17 @@ if [ $ok -ne 1 ]; then printf 'Status: 401 Unauthorized\r\n\r\n'; printf '{"ok":
 printf '\r\n'
 SRC=/data/monitor/icons_src.tsv
 touch "$SRC" 2>/dev/null
-printf '{"ok":true,"src":{'
-first=1
-while IFS='|' read -r k v; do
-  [ -z "$k" ] && continue
-  [ $first -eq 0 ] && printf ','
-  printf '"%s":"%s"' "$k" "$v"
-  first=0
-done < "$SRC"
-printf '}}'
+awk -F'|' '
+  NF >= 2 && $1 != "" && $2 != "" { v[$1] = $2 }
+  END {
+    printf "{\"ok\":true,\"src\":{"
+    n = 0
+    for (k in v) {
+      kk = k; vv = v[k]
+      gsub(/"/, "", kk); gsub(/"/, "", vv)
+      if (kk == "") continue
+      printf "%s\"%s\":\"%s\"", (n++ > 0 ? "," : ""), kk, vv
+    }
+    printf "}}\n"
+  }
+' "$SRC"

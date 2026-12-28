@@ -1,6 +1,6 @@
 # BE7000 Console
 
-> 一台小米路由器上的网页控制台：容器管理、网络行为看板、54 项每日自检、全模块备份与灾难恢复。由一个 AI 智能体在真机上写完并验证。
+> 一台小米路由器上的网页控制台：容器管理、网络行为看板、55 项每日自检、全模块备份与灾难恢复。由一个 AI 智能体在真机上写完并验证。
 
 这个仓库的目标很具体：**让另一台小米路由器（BE7000 / BE6500 Pro 等带 Docker 的型号）也能复刻出同样的面板**。它按顺序解决三件事——先进 shell、再装面板、最后验证。
 
@@ -18,7 +18,7 @@
 - [docs/DEPLOY.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/docs/DEPLOY.md): 安装细节、手动部署、占位符机制
 - [docs/ARCHITECTURE.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/docs/ARCHITECTURE.md): 架构与设计决策
 - [docs/BACKUP_RESTORE.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/docs/BACKUP_RESTORE.md): 备份与恢复的 5 种入口
-- [docs/SELFTEST.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/docs/SELFTEST.md): 54 项自检都查什么
+- [docs/SELFTEST.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/docs/SELFTEST.md): 55 项自检都查什么
 - [docs/TROUBLESHOOTING.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/docs/TROUBLESHOOTING.md): 排障与已知坑
 - [docs/REFERENCES.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/docs/REFERENCES.md): 每个做法的出处与引用原文
 

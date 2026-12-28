@@ -42,13 +42,18 @@ fi
 ESC=$(printf '\033')
 export XQ_CMD="$cmd"
 export TERM=dumb
+CTO=$(printf '%s' "$body" | tr '&' '\n' | sed -n 's/^t=//p' | head -1)
+[ -z "$CTO" ] && CTO=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^t=//p' | head -1)
+case "$CTO" in ''|*[!0-9]*) CTO=60 ;; esac
+[ "$CTO" -lt 5 ] && CTO=5
+[ "$CTO" -gt 280 ] && CTO=280
 umask 077
 TMP="/tmp/xq-console.$$"
 RC="/tmp/xq-console-rc.$$"
 cleanup() { rm -f "$TMP" "$RC"; }
 trap cleanup EXIT
-( timeout -t 30 -s KILL sh -c '. /etc/profile >/dev/null 2>&1; eval "$XQ_CMD"' </dev/null 2>&1; printf '%s\n' "$?" > "$RC" ) \
-  | head -c 20000 > "$TMP"
+( timeout -t "$CTO" -s KILL sh -c '. /etc/profile >/dev/null 2>&1; eval "$XQ_CMD"' </dev/null 2>&1; printf '%s\n' "$?" > "$RC" ) \
+  | head -c 60000 > "$TMP"
 code=$(cat "$RC" 2>/dev/null)
 case "$code" in ""|*[!0-9]*) code=1 ;; esac
 out=$(sed -e "s/${ESC}\[[0-9;]*[a-zA-Z]//g" -e "s/${ESC}[()][A-Z0-9]//g" -e "s/${ESC}//g" "$TMP")

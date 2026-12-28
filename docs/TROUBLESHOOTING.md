@@ -445,3 +445,56 @@ Clash 只代理 TCP，UDP / QUIC 不走它。部分 YouTube / 抖音走 QUIC，�
 - 设备侧 `selftest.sh`：**54/54，通过率 100%**（修复过程中曾因 `apps` 输出 `[]` 短暂掉到 53/54，修好后回到 100%）。
 - 新前端 bundle `index-CiLjJjRQ.js`（240,974 B）与 `index-B3DgKHHv.css` 已部署到 `/data/monitor/v2` 与容器 `static`/`static/v2`；三处 `index.html` md5 一致（`6c00632e1875eb0b97aab991dc5418e5`），公网侧 HTTP 200 拉取正常。
 - 所有被测配置与测试策略/备注均已清理复原（`custom-apps.tsv` 行数不变、`policies.tsv` 回到测试前状态、`XQPOL/XQPDNS` 规则清空且钩子摘除）。
+
+---
+
+## 特征库分类与图标错配（为什么前两次修了还会复发）
+
+### 前两次没根治的真正原因
+
+前两次只改了「映射表」或「批量重抓一遍图标」，但**污染源每天还在跑**，且有四个结构性 bug：
+
+1. **每天定时往库里倒脏分类（头号元凶）**
+   - `20 4 yyb_crawl.sh`：抓种子应用的「相似推荐列表」，**把推荐应用直接塞进种子应用的分类**（例如游戏推荐列表里混进聊天 App，它就被写进 `apps.tsv` 并标成「游戏」或「工具」）。
+   - `40 4 icon_audit.sh` + `ensure.sh` 里的图标兜底：按**名称搜索**应用宝/应用市场，**拿第一条结果的图标**——而搜索结果第一条是推广位广告或名字相近的别的 App！于是「元宝」配了别的图标、「知到」配了别的图标。
+   - `recat.sh custom`（每天 05:40）：只校准 `custom-apps.tsv`，对占大头的 `apps.tsv` 完全不管。
+2. **同一个 App 同时存在两张卡片，各配一套分类和图标**
+   - `apps.tsv`（早期爬虫灌的 1091 行）和 `custom-apps.tsv`（用户手动导入的 120 行）里**同一个包名出现两次**（例如火影忍者在 `apps.tsv` 里是 `com.tencent.KiHan | 工具/聊天`，在 `custom-apps.tsv` 里是 `user_com.tencent.KiHan | 游戏`）。
+   - 旧 `/cgi-bin/apps` **直接拼接两个文件、不按包名去重**，页面自然同一个 App 出现两个不同分类、两个不同图标。
+3. **`v001~v129` 行是「名称 / 包名 / 域名」三列错位的坏数据**
+   - 例：`v011` 名字写「人人视频」，`pkg` 却是 `com.taqingshe.app`，域名却是 `docs.qq.com`；`v065` YouTube 挂了 iOS 包名 `com.google.ios.youtube`；`v026` 挂着个人 GitHub Pages 域名 `tottixc912.github.io`。
+   - 旧 `ensure.sh` 还有一条「`v*` 开头的 id 全部强制刷成视频图标」的规则，把这些错配图标一遍又一遍地盖上去。而且这 23 个错误域名会参与「正在访问」识别——用户访问 `docs.qq.com` 被认成「人人视频」。
+4. **商店字段本身有坑**
+   - 应用宝 `cate_name_new` 是展位粗分类：微信读书是 `音乐`、知到是 `生活`/`教育`、腾讯元宝是 `工具`、微信是 `社交`。
+   - 应用宝 `tags` 字段混排中文逗号/顿号，老脚本先按分隔符切成标签再取第一个标签去映射，导致「AI聊天对话」被切碎后没匹配到 AI，落进「工具」。
+   - 老 Play 商店搜索接口**根本不解析分类**，统一把结果写成 `cat="工具"`、图标留空。
+
+### 本次根治方案（2026-12-28）
+
+| 层面 | 改动 |
+| --- | --- |
+| 切断污染源 | 从 crontab 删除 `yyb_crawl.sh`、`icon_audit.sh`、`audit_cats.sh`、`recat.sh custom`；`ensure.sh` 删除「`v*` 强制覆盖图标」规则，只给缺图标的补图且同样走精确包名核对。定时任务只剩每天 `05:30 recat.sh all 120`（按包名校准分类，限量 120 项/天）。 |
+| 清洗存量脏数据 | 新增 `libcurate.sh`（一次性、幂等、先备份到 U 盘再写回，含 `<100 行中止写回` 保险）：`apps.tsv` 只保留有真实业务域名的规则并剔除垃圾域名，从错位的 `v*` 行里抢救出 15 个真实站点（映客/他趣/六间房/YouTube/Vimeo/梨视频/猫耳FM/小影/Vidio/TVB/糖豆/埋堆堆/开眼/红果短剧/美食杰，各自修正为真实安卓包名或正确域名）；`custom-apps.tsv` 与 `apps.tsv` 按包名去重。清理结果：**216 条域名规则 + 120 条自定义应用 = 336 项，零 `v*` 脏 id**。 |
+| 不再一 App 两卡 | `/cgi-bin/apps` 输出时按 `tolower(pkg)`（无包名按 `id`）合并：重复条目只保留一张卡，`domains` 取并集。 |
+| 分类精确判定 | 新增 `libmeta.lua`：`mapcat(is_game, cate, tags, name, pkg)` ①先查精确包名映射表 `KNOWN_PKG` → ②`is_game` → ③在**未切分**的原始 `tags` 字符串和名称里匹配 AI/教育/阅读/网盘等关键词 → ④映射官方 `cate_name_new`。`recat.sh` 每天按包名重算两张表的分类，`lib_overrides.tsv` 记录的人工指定分类永不覆盖。 |
+| 图标精确核对 | 新增 `appmeta.sh`（精确包名查应用宝详情页 → 失败回退 Google Play → 再回退 iTunes）与 `ifetch.sh` / `iconfix.sh`：**返回的包名必须等于请求的包名**才采用；新图标必须通过 PNG/JPEG/WebP 魔数校验且大小 ≥800 B，**原子替换**成功才更新 `icons_src.tsv`，任何一步失败保留旧图；`manual` 来源的图标永不自动覆盖。 |
+| 页面可自助纠错 | 行为管理 → 特征库页新增：分类筛选条、每张卡片分类下拉框（改完写入 `lib_overrides.tsv` 永久锁定）、单卡「重拉图」按钮、「按包名全量核对图标」后台进度条，并在 `/cgi-bin/selftest.sh` 增加第 55 项「特征库 完整性」自检（检查分类合法、无 `vNNN` 残留、无已禁用的爬虫 cron），同时把 `data icons` 改为真实图标覆盖率。 |
+
+### 手工回滚 / 重新整理命令
+
+```sh
+# 手工改过的分类存在 /data/monitor/lib_overrides.tsv（格式：id<TAB>pkg<TAB>cat）
+# 想取消某条人工锁定，删掉对应行即可：
+sed -i '\|user_com.tencent.hunyuan.app.chat|d' /data/monitor/lib_overrides.tsv
+
+# 手动触发一次小批量分类校准（不会动图标）：
+sh /data/monitor/recat.sh all 50
+
+# 后台按包名全量重核图标（有进度文件 /data/monitor/iconfix/progress.json，可安全重入）：
+( sh /data/monitor/iconfix.sh --restart >/dev/null 2>&1; sh /data/monitor/iconfix.sh --all >/dev/null 2>&1 & )
+
+# 前次清洗前的原始表和脚本完整备份在：
+#   /mnt/usb-*/backups/lib-clean-<时间戳>/
+#   /mnt/usb-*/backups/scripts-before-libfix-<时间戳>/
+#   /mnt/usb-*/backups/icons-pre-verify-<时间戳>.tar.gz
+```

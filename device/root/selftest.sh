@@ -154,14 +154,20 @@ nm=$(awk -F"|" '$2!=""' "$DATA/devmodels.tsv" 2>/dev/null | wc -l)
 nt=$(wc -l < "$DATA/devmodels.tsv" 2>/dev/null || echo 0)
 if [ "${nt:-0}" -gt 0 ]; then emit data miot-matched P3 1 0 "${nm:-0}/${nt} 台已识别型号"; else emit data miot-matched P3 0 0 "尚无设备型号数据"; fi
 
-n=$(wc -l < "$DATA/apps.tsv" 2>/dev/null || echo 0)
-[ "$n" -ge 300 ] && emit data apps P1 1 0 "$n 条" || emit data apps P1 0 0 "仅 $n 条"
+n=$(cat "$DATA/apps.tsv" "$DATA/custom-apps.tsv" 2>/dev/null | awk -F'|' '$1!="" && !seen[$1]++ {c++} END{print c+0}')
+[ "${n:-0}" -ge 200 ] && emit data apps P1 1 0 "$n 条" || emit data apps P1 0 0 "仅 $n 条"
 
-tot=$(wc -l < "$DATA/apps.tsv" 2>/dev/null || echo 0)
-have=$(ls "$DATA/www/icons" 2>/dev/null | wc -l)
-if [ "$tot" -gt 0 ]; then
+# 真实图标覆盖率：当前特征库 id 中有非空 PNG 的比例（不再拿历史遗留孤儿 png 总数除以行数充数）
+ico=$(awk -F'|' -v d="$DATA/www/icons" '
+  $1!="" && !seen[$1]++ {
+    t++; f = d "/" $1 ".png"
+    r = (getline l < f); close(f)
+    if (r > 0) ok++
+  } END { print t+0, ok+0 }' "$DATA/apps.tsv" "$DATA/custom-apps.tsv" 2>/dev/null)
+tot=${ico%% *}; have=${ico##* }
+if [ "${tot:-0}" -gt 0 ]; then
   pct=$(( have * 100 / tot ))
-  [ "$pct" -ge 95 ] && emit data icons P2 1 0 "$have/$tot" || emit data icons P2 0 0 "仅 $have/$tot"
+  [ "$pct" -ge 90 ] && emit data icons P2 1 0 "$have/$tot ($pct%)" || emit data icons P2 0 0 "仅 $have/$tot ($pct%)"
 fi
 
 for f in links.tsv policies.conf blocked_clients remarks.conf; do
@@ -214,6 +220,23 @@ probe 行为 remark       P3 '/cgi-bin/remark?action=list' 'remarks'
 probe Compose list      P1 '/cgi-bin/compose?action=list' ''
 probe 工具 links        P2 '/cgi-bin/links?action=get' 'links'
 probe 工具 appsearch    P3 '/cgi-bin/appsearch?action=search&src=yyb&list=hot' 'items'
+
+# 特征库数据卫生自检（本地检查，不请求外网）：分类必须在合法集合内、无残留推广采集垃圾 id、无坏 cron 污染
+lib_chk=$(awk -F'|' '
+  BEGIN { n = split("常用网站 聊天 AI 工具 游戏 视频 音乐 金融 购物 生活 教育 阅读 下载 招聘", arr, " "); for (i=1;i<=n;i++) okc[arr[i]]=1 }
+  $1 != "" {
+    t++
+    if (!($4 in okc)) badc++
+    if ($1 ~ /^v[0-9][0-9][0-9]$/) junk++
+  }
+  END { printf "%d %d %d", t+0, badc+0, junk+0 }
+' /data/monitor/apps.tsv /data/monitor/custom-apps.tsv 2>/dev/null)
+set -- $lib_chk
+if [ "${1:-0}" -gt 100 ] && [ "${2:-0}" = "0" ] && [ "${3:-0}" = "0" ] && ! grep -qE '(yyb_crawl|icon_audit|audit_cats)\.sh' /etc/crontabs/root 2>/dev/null; then
+  emit 特征库 完整性 P2 1 0 "条目 $1，分类非法 0，垃圾 0，无后台污染任务"
+else
+  emit 特征库 完整性 P2 0 0 "条目 ${1:-0}，非法分类 ${2:-0}，垃圾 ${3:-0} 或残留采集 cron"
+fi
 probe 设置 systeminfo   P1 "$API/api/system/info" 'HostName'
 
 # ================= 备份健康（工具页「备份」模块） =================

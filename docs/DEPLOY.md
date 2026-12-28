@@ -80,16 +80,14 @@ cat >> /etc/crontabs/root <<'EOF'
 * * * * * /data/monitor/wanstat.sh
 */10 * * * * /data/monitor/devnames.sh
 */5 * * * * /data/monitor/docker-guard.sh
-20 4 * * * /data/monitor/yyb_crawl.sh
-40 4 * * * /data/monitor/icon_audit.sh 40
 */5 * * * * /data/monitor/ctmon.sh
-30 5 * * * /data/monitor/audit_cats.sh 80
-40 5 * * * /data/monitor/recat.sh custom
+30 5 * * * /data/monitor/recat.sh all 120
 10 6 * * * /data/monitor/selftest.sh
 */15 * * * * /data/monitor/miot.sh 4
 35 3 * * * /data/monitor/backup.sh run
 EOF
-/etc/init.d/cron reload
+# 注意：BusyBox crond 收到 SIGHUP 会直接退出，必须 restart 让 procd 重拉
+/etc/init.d/cron restart
 
 # 8) 启动
 sh $M/start.sh

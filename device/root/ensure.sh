@@ -144,24 +144,18 @@ if [ -f /data/monitor/blocked_clients ]; then
 fi
 
 if [ -f /data/monitor/icon_auto ]; then
-    OKF=/data/monitor/icons_ok.txt
     ICONS=/data/monitor/www/icons
-    APPS=/data/monitor/apps.tsv
-    touch "$OKF" 2>/dev/null
-    n=0
-    for id in $(awk -F'|' '{print $1}' "$APPS"); do
-        grep -qx "$id" "$OKF" 2>/dev/null && continue
-        if [ -f "$ICONS/$id.png" ]; then
-            case "$id" in
-                v*) /data/monitor/ifetch.sh "$id" force >/dev/null 2>&1 && echo "$id" >> "$OKF" ;;
-                *) echo "$id" >> "$OKF" ;;
-            esac
-        else
-            /data/monitor/ifetch.sh "$id" >/dev/null 2>&1 && echo "$id" >> "$OKF"
-        fi
-        n=$((n+1))
-        [ $n -ge 6 ] && break
-    done
+    # 只给「缺图标」的条目补图，绝不 force 覆盖（旧版对 v* 每天覆盖导致错图扩散）
+    if ! [ -d /tmp/.iconfix_all.lock ]; then
+        n=0
+        for id in $(awk -F'|' '$1!="" && !seen[$1]++{print $1}' /data/monitor/apps.tsv /data/monitor/custom-apps.tsv 2>/dev/null); do
+            if [ ! -s "$ICONS/$id.png" ]; then
+                /data/monitor/ifetch.sh "$id" >/dev/null 2>&1
+                n=$((n + 1))
+                [ "$n" -ge 6 ] && break
+            fi
+        done
+    fi
 fi
 
 run_storage_and_backup_guards

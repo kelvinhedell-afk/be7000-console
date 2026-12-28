@@ -1,6 +1,6 @@
 # 每日自检系统设计
 
-> 每天 06:10 跑 54 项检查，最终只回答一个问题：**这套系统现在还好吗？**
+> 每天 06:10 跑 55 项检查，最终只回答一个问题：**这套系统现在还好吗？**
 >
 > 结论是一个百分比。人不需要读日志。
 
@@ -46,7 +46,7 @@
 
 这条设计很重要：**没配置不等于坏**。否则新装用户一上来就看到 70% 通过率，会以为系统是坏的。
 
-## 4 54 项检查
+## 4 55 项检查
 
 ### 4.1 基础设施（5）
 
@@ -70,8 +70,8 @@
 | data | mioticons | P3 | 米家图标缓存 |
 | data | devmodels | P2 | 型号库 |
 | data | miot-matched | P3 | 型号匹配率（低于阈值降级） |
-| data | apps | P1 | 应用库 TSV |
-| data | icons | P2 | 图标文件数与索引一致 |
+| data | apps | P1 | 特征库有效条目（apps + custom 去重后 ≥ 200） |
+| data | icons | P2 | **真实图标覆盖率**（当前特征库 id 中有非空 PNG 的比例 ≥ 90%，不再拿历史孤儿图标总数充数） |
 | data | links.tsv | P2 | 快捷链接表 |
 | data | policies.conf | P2 | 代理策略文件 |
 | data | blocked_clients | P2 | 封禁名单 |
@@ -99,7 +99,7 @@
 | 网络 | network | P1 |
 | 行为 | activity / flow / clients / policy / apps / iconfetch / iconsrc / devnames / remark | P1/P2/**P0**/P2/P1/P2/P3/P2/P3 |
 | Compose | list | P1 |
-| 工具 | links / appsearch | P2/P3 |
+| 工具 | links / appsearch / 特征库完整性 | P2/P3/P2（分类合法、无 `vNNN` 脏 id、无残留爬虫 cron） |
 | 设置 | systeminfo | P1 |
 | 备份 | 新鲜度 / 校验 / 体积 / NAS同步 / 微信通知 | P1/**P0**/P3/P3/P3 |
 
@@ -111,7 +111,7 @@
 
 1. 备份（03:35）已经跑完 → 能检查「今天的备份」；
 2. 周日备份会多跑两组（178 MB / 285 秒）→ 06:10 离得够远；
-3. 凌晨 04:20–05:40 的抓取类任务（应用库、图标巡检、分类校正）已结束；
+3. 05:30 的特征库分类校准（`recat.sh all 120`）已结束；
 4. 不跟 `acct.sh`（每 5 分钟）、`ensure.sh`（每 10 分钟）抢 `/data` IO；
 5. 人起床前出结果，一眼能看到；
 6. 不与固件自带的凌晨任务（`run-parts -a daily` 01:06）重叠。
@@ -170,7 +170,7 @@ U 盘不在时自动回落到 `/data/monitor/selftest/`。
 - 停掉 AdGuard 容器 → container 项应报 P1；
 - 删掉 `index.html` 引用的 JS → bundle 项应报 P0；
 - 把 NAS 地址改错 → NAS同步 项应报 P3、微信应收到告警；
-- 全部正常时 → 54/54 · 100%。
+- 全部正常时 → 55/55 · 100%。
 
 ## 10 一句话总结
 

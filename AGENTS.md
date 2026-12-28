@@ -26,7 +26,7 @@
 阶段 1  判断 SSH      ── 有 → 阶段 3；没有 → 阶段 2
 阶段 2  拿到 root     ── docs/SSH.md（两条路径，先 A 后 B）
 阶段 3  部署          ── install.sh --dry-run → install.sh
-阶段 4  验收          ── selftest 54 项 + 5 个页面能打开
+阶段 4  验收          ── selftest 55 项 + 5 个页面能打开
 阶段 5  交付           ── 给人类一份"装了什么/怎么用/怎么退"的说明
 ```
 
@@ -104,12 +104,12 @@ sh install.sh
 sh install.sh --with-ssh-persist
 ```
 
-`install.sh` 做 7 件事：探测架构与磁盘 → 找 U 盘/网段/面板目录 → 备份原 crontab 到内存做去重 → 用 `tar` 管道部署 `device/{root,www,v2}` → 替换 `@USB@`/`@LAN@`/`@ADMIN_PASS@` 占位符 → 生成 `.selftest_auth`/`links.tsv`/`nas.conf`/`notify.conf` → 启 Docker 相关服务 + 写 15 条 cron + 自检。
+`install.sh` 做 7 件事：探测架构与磁盘 → 找 U 盘/网段/面板目录 → 备份原 crontab 到内存做去重 → 用 `tar` 管道部署 `device/{root,www,v2}` → 替换 `@USB@`/`@LAN@`/`@ADMIN_PASS@` 占位符 → 生成 `.selftest_auth`/`links.tsv`/`nas.conf`/`notify.conf` → 启 Docker 相关服务 + 写 12 条 cron + 自检。
 
 ### 阶段 4 · 验收
 
 ```sh
-sh /data/monitor/selftest.sh            # 期望：54 项，通过率 100%
+sh /data/monitor/selftest.sh            # 期望：55 项，通过率 100%
 curl -s -o /dev/null -w '%{http_code}\n' http://IP:9001/     # 200
 curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 ```
@@ -123,7 +123,7 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 ```
 装好了。
 - 面板 http://192.168.31.1:9001（admin / 你的路由器密码）
-- 自检 54/54；备份今天 03:35 自动跑，落在 U 盘 /backups/
+- 自检 55/55；备份今天 03:35 自动跑，落在 U 盘 /backups/
 - 想改 NAS 备份：编辑 /data/monitor/nas.conf 三行
 - 想全部拆掉：sh uninstall.sh
 ```
@@ -171,6 +171,10 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 | 删除一个自定义应用，结果全没了 | `grep -v "^$id|"` 未转义正则，`id=user_*` 被当成 `user` 后跟任意个 `_` | 删除 id 先过白名单 `case "$id" in user_[A-Za-z0-9_-]*)`（且拒绝其它正则元字符） |
 | 用 PowerShell 5.1 跑测试/部署脚本乱码或报「缺少字符串终止符」 | PS 5.1 把**无 BOM 的 UTF-8 `.ps1` 当 GBK 读**，中文字面量解码成乱码甚至含 `'` 破坏语法；`-Cmd "..."` 里的 `$(date ...)` 和 `>` 会被本地 PowerShell 先执行/重定向 | `.ps1` 里不写中文字面量（用 `[char[]](0x...)` 构造），中文内容比对用 base64；设备 shell 一律写 `.sh` 文件用 `_console.ps1 -File` 跑 |
 | 恢复重建容器后 `docker run` 报端口错 / 恢复中途 OOM | 旧 `run-*.sh` 端口模板写死 `$p` 未绑定变量（展开成 `-p 9001:`）；`restore.sh` 把整包 `p-images` 解进 `/tmp`（tmpfs 吃光 ~180 MB 内存） | `backup.sh` 用 `{{range $p, $v := ...}}` 正确绑定端口（`host` 网络不加 `-p`）；恢复在 U 盘逐镜像展开→`docker load`→立即删除 |
+| 特征库里同一 App 出现两张卡、分类和图标互相矛盾（修两次仍复发） | ① `yyb_crawl.sh` 每天按「相似推荐」把推荐应用的包名直接抄进种子分类写入 `apps.tsv`；② `apps` CGI 把 `apps.tsv` 与 `custom-apps.tsv` 直接拼接不按包名去重；③ `icon_audit.sh` 不按包名校验、直接拿商店搜索首条（推广位）覆盖图标 | 移除 `yyb_crawl`/`icon_audit`/`audit_cats` 定时任务；`apps` CGI 按 `tolower(pkg)` 合并去重并并集 domains；`ifetch.sh` 只认 `appmeta.sh` 返回的包名（忽略大小写）与请求包名一致；图标更新一律先下载校验再原子替换（失败保留旧图） |
+| 图标出现灰色地球/纯色方块等假图，或 App 拿到母公司的官网 favicon（如原神变成米哈游公司标） | ① Google s2 对未知域名返回**默认地球占位图（726 B，md5 `b8a0bf37...`）**，应用宝空图标返回 **29835 B 默认图（md5 `95ac6da1...`）**，原代码当成有效图标保存；② `ifetch.sh` 对 App 条目也用官网 favicon 兜底（公司官网 logo ≠ App 图标）；③ `libmeta.lua` `parse-itunes` 写了 `for key in next, { 'artworkUrl512', 'artworkUrl100' }`（`next` 遍历数组得到数字键 `1,2` 而非字符串，导致 **iTunes 匹配全部静默失败**），且 artworkUrl 在 JSON 中位于 trackName 之前 | ① 两枚占位图 MD5 拉入 `PH_MD5` 黑名单，下载与核对双环节拒绝；② App 条目只认精确商店包名或 App Store `bundleId`/严格同名（紧跟汉字如「微信→微信读书」一律拒绝），**禁用官网 favicon 兜底**（favicon 仅限 `site_*` 网站条目）；③ 遍历改 `ipairs`，artwork 窗口取 `[上一 trackName, 本 trackName)` 内最后出现的 URL；④ 下架/竞品商店不上架的少数条目走 `icon_pins.tsv` 精确锁定（已人工核对卖家 `trackid` 或产品官网 `site`），实在无源的宁可干净留空也绝不放假图；⑤ 清洗时删孤儿 PNG、同步 `icons_src.tsv` 且保留 `manual` 手选图标 |
+| `v011`「人人视频」域名却是 `docs.qq.com`、挂 iOS 包名、带 v 前缀图标 | 早期批量导入的 `v001~v129` 是**名称/包名/域名三列整体错位**的采集行（由 `v` 行强制套视频图标的规则又加重了图标错配） | `libcurate.sh` 一次性清洗：`apps.tsv` 只保留 `domains` 非空的域名规则，精确抢救 15 个真实视频站域名，`v*` 垃圾行全部剔除；`apps.tsv` 与 `custom-apps.tsv` 按包名合并，`custom` 的 id 统一 `user_<pkg>` |
+| 商店分类名对得上但映射错（知到进「生活」、微信进「工具」、腾讯元宝进「工具」） | ① 应用宝 `cate_name_new` 是商店展位粗分类（如知到=`生活`、微信=`社交`、微信读书=`音乐`）；② 标签列表 `tags` 里带逗号的中文词（如「AI聊天对话,学习教育」）被按顿号/斜杠切分后丢词；③ 老分类器 `is_game` 判断缺失时不认官方 `is_game=0` | `libmeta.lua`：先查精确包名映射 `KNOWN_PKG` → 再用原始 `tags`/`name` 子串匹配（不切标签）→ 最后才映射 `cate_name_new`；Play 搜索同样走 `libmeta` 而不是统一填「工具」 |
 
 ---
 
@@ -181,7 +185,7 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 | 开 SSH / 持久化 / 回滚 | [docs/SSH.md](docs/SSH.md) |
 | 部署细节 / 手动装 / 占位符机制 | [docs/DEPLOY.md](docs/DEPLOY.md) |
 | 备份与恢复的 5 种入口 | [docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md) |
-| 自检 54 项都查什么 | [docs/SELFTEST.md](docs/SELFTEST.md) |
+| 自检 55 项都查什么 | [docs/SELFTEST.md](docs/SELFTEST.md) |
 | 页面坏了 / CGI 报错 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) |
 | 「正在访问」不对 / 首屏卡 6–12 秒 | [docs/VISITS.md](docs/VISITS.md)（真实流量数据源 + CORS 预检毒化复盘） |
 | 整体架构与数据流 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |

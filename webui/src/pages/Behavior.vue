@@ -35,6 +35,11 @@ const appIndex = computed(() => buildAppIndex(appsIdx.value))
 const newApp = ref({ name: '', pkg: '', domains: '' })
 const iconStatus = ref(null)
 const iconSrc = ref({})
+const APP_CATS = ['常用网站', '聊天', 'AI', '工具', '游戏', '视频', '音乐', '金融', '购物', '生活', '教育', '阅读', '下载', '招聘']
+const catFilter = ref('全部')
+const iconVer = ref({})
+const catSaving = ref('')
+const iconOneBusy = ref('')
 const scanSrc = ref('yyb')
 const scanMode = ref('hot')
 const scanQ = ref('')
@@ -689,8 +694,9 @@ async function loadIconStatus() {
   try { const s = await qcg('/iconsrc', 20000); iconSrc.value = (s && s.src) || {} } catch (e) { }
 }
 
-const SRC_NAMES = { itunes: 'App Store', yyb: '应用宝', play: 'Play' }
+const SRC_NAMES = { itunes: 'App Store', yyb: '应用宝', play: 'Play', fav: '站点图标', manual: '手动', search: '旧索引' }
 function srcOf(id) { return SRC_NAMES[iconSrc.value[id]] || '' }
+function iconUrlOf(id) { const v = iconVer.value[id]; return ICON + id + '.png' + (v ? '?v=' + v : '') }
 const srcStats = computed(() => {
   const m = { itunes: 0, yyb: 0, play: 0 }
   for (const k in iconSrc.value) { const v = iconSrc.value[k]; if (m[v] !== undefined) m[v]++ }
@@ -698,7 +704,7 @@ const srcStats = computed(() => {
 })
 async function toggleIconAuto() {
   const on = iconStatus.value && iconStatus.value.auto ? 0 : 1
-  try { iconStatus.value = await qcg('/iconfetch?action=auto&on=' + on, 15000) } catch (e) { }
+  try { await qcg('/iconfetch?action=auto&on=' + on, 15000); await loadIconStatus() } catch (e) { }
 }
 async function fetchIcons() {
   iconBusy.value = 'batch'
@@ -707,6 +713,40 @@ async function fetchIcons() {
     await loadIconStatus(); await loadApps()
   } catch (e) { error.value = '图标补齐失败：' + e.message } finally { iconBusy.value = '' }
 }
+async function changeAppCat(a, val) {
+  if (!val || val === a.cat || catSaving.value) return
+  catSaving.value = a.id
+  try {
+    const r = await qcg('/apps?action=setcat&id=' + encodeURIComponent(a.id) + '&cat=' + encodeURIComponent(val), 15000, 'POST')
+    if (r && r.ok) { a.cat = val; toast.value = '已把「' + a.name + '」改为「' + val + '」（已人工锁定，自动校准不会改回）' }
+    else toast.value = '改分类失败：' + ((r && r.msg) || '未知错误')
+  } catch (e) { toast.value = '改分类失败：' + e.message } finally { catSaving.value = '' }
+}
+async function refetchOneIcon(a) {
+  if (iconOneBusy.value) return
+  iconOneBusy.value = a.id
+  try {
+    const r = await qcg('/iconfetch?action=one&force=1&id=' + encodeURIComponent(a.id), 60000)
+    iconVer.value = { ...iconVer.value, [a.id]: Date.now() }
+    await loadIconStatus()
+    toast.value = (r && r.ok) ? ('已按包名重拉「' + a.name + '」的图标（来源：' + (SRC_NAMES[r.src] || r.src) + '）') : ('未能找到「' + a.name + '」的精确商店图标，已保留原图')
+  } catch (e) { toast.value = '重拉失败：' + e.message } finally { iconOneBusy.value = '' }
+}
+async function startIconFix() {
+  iconBusy.value = 'fix'
+  try {
+    await qcg('/iconfetch?action=fix', 15000, 'POST')
+    await loadIconStatus()
+    toast.value = '已启动全量图标核对：后台按包名逐个精确重拉，耗时约 15~30 分钟，可随时离开页面'
+  } catch (e) { toast.value = '启动失败：' + e.message } finally { iconBusy.value = '' }
+}
+let iconFixTimer = null
+onMounted(() => {
+  iconFixTimer = setInterval(() => {
+    if (tab.value === 'apps' && iconStatus.value && iconStatus.value.fixRunning) loadIconStatus().then(() => loadApps())
+  }, 6000)
+})
+onUnmounted(() => { if (iconFixTimer) clearInterval(iconFixTimer) })
 
 watch(scanSrc, v => {
   scanMode.value = v === 'yyb' ? 'hot' : 'new'
@@ -810,10 +850,15 @@ const cats = computed(() => {
   const q = appQuery.value.trim().toLowerCase()
   const map = {}
   for (const a of apps.value) {
+    if (catFilter.value !== '全部' && a.cat !== catFilter.value) continue
     if (q && !(a.name.toLowerCase().includes(q) || (a.pkg || '').toLowerCase().includes(q) || (a.domains || []).some(d => d.toLowerCase().includes(q)))) continue
     ;(map[a.cat] = map[a.cat] || []).push(a)
   }
-  return Object.keys(map).sort().map(k => ({ name: k, list: map[k] }))
+  const order = APP_CATS
+  return Object.keys(map).sort((x, y) => {
+    const ix = order.indexOf(x), iy = order.indexOf(y)
+    return (ix < 0 ? 99 : ix) - (iy < 0 ? 99 : iy) || x.localeCompare(y, 'zh')
+  }).map(k => ({ name: k, list: map[k] }))
 })
 
 async function toggleBlock(c) {
@@ -1396,8 +1441,20 @@ watch(tab, v => {
             图标 {{ iconStatus ? iconStatus.have : '—' }} / {{ iconStatus ? iconStatus.total : apps.length }}
             · 来源：App Store {{ srcStats.itunes }} · 应用宝 {{ srcStats.yyb }} · Play {{ srcStats.play }}
           </span>
-          <button class="btn" :disabled="iconBusy === 'batch'" @click="fetchIcons">{{ iconBusy === 'batch' ? '补齐中…' : '补齐缺失图标' }}</button>
-          <button class="btn" @click="toggleIconAuto">{{ iconStatus && iconStatus.auto ? '自动补齐：开' : '自动补齐：关' }}</button>
+          <button class="btn" :disabled="iconBusy === 'batch'" @click="fetchIcons">{{ iconBusy === 'batch' ? '补齐中…' : '只补缺图标' }}</button>
+          <button class="btn btn-primary" :disabled="iconBusy === 'fix' || (iconStatus && iconStatus.fixRunning)" @click="startIconFix">
+            {{ (iconStatus && iconStatus.fixRunning) ? ('按包名核对中 ' + iconStatus.fixDone + '/' + iconStatus.fixTotal) : '按包名全量核对图标' }}
+          </button>
+          <button class="btn" @click="toggleIconAuto">{{ iconStatus && iconStatus.auto ? '自动补缺失：开' : '自动补缺失：关' }}</button>
+        </div>
+        <div v-if="iconStatus && iconStatus.fixDone > 0" class="text-[12px] text-faint">
+          最近核对进度 {{ iconStatus.fixDone }}/{{ iconStatus.fixTotal }}：更新 {{ iconStatus.fixChanged }} 个{{ iconStatus.fixFail ? ' · 失败保留原图 ' + iconStatus.fixFail + ' 个' : '' }}
+          <span v-if="iconStatus.fixRunning">（后台运行中，已自动更新列表）</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-line">
+          <button v-for="c in ['全部', ...APP_CATS]" :key="c"
+            :class="['px-2.5 py-1 rounded text-[12px]', catFilter === c ? 'bg-primary text-white' : 'bg-raised text-muted']"
+            @click="catFilter = c">{{ c }}</button>
         </div>
       </div>
 
@@ -1405,7 +1462,7 @@ watch(tab, v => {
       <div class="card">
         <div class="card-header">
           <span class="card-title">搜刮商店应用</span>
-          <span class="text-[11px] text-faint">从应用宝 / Google Play 抓取应用，勾选后导入特征库（Play 仅提供包名）</span>
+          <span class="text-[11px] text-faint">从应用宝 / Google Play 抓取应用本体信息（名称、分类、图标均取自应用详情页，非推广位）</span>
         </div>
         <div class="card-body space-y-3">
           <div class="flex flex-wrap items-center gap-2">
@@ -1456,13 +1513,21 @@ watch(tab, v => {
       <div v-for="cat in cats" :key="cat.name" class="space-y-2">
         <div class="text-[12px] text-muted px-1">{{ cat.name }} <span class="text-faint">({{ cat.list.length }})</span></div>
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-2">
-          <div v-for="a in cat.list" :key="a.id" class="card p-3 flex items-center gap-3">
-            <img :src="ICON + a.id + '.png'" class="w-8 h-8 rounded-lg bg-raised object-contain" @error="(e) => e.target.style.visibility = 'hidden'" />
-            <div class="min-w-0 flex-1">
-              <div class="text-[13px] truncate">{{ a.name }}<span v-if="srcOf(a.id)" class="tag ml-1.5 text-[10px]">{{ srcOf(a.id) }}</span></div>
-              <div class="text-[11px] text-faint font-mono truncate">{{ a.pkg || (a.domains || []).join(',') }}</div>
+          <div v-for="a in cat.list" :key="a.id" class="card p-3 space-y-2">
+            <div class="flex items-center gap-3">
+              <img :src="iconUrlOf(a.id)" class="w-9 h-9 rounded-lg bg-raised object-contain shrink-0" @error="(e) => e.target.style.visibility = 'hidden'" />
+              <div class="min-w-0 flex-1">
+                <div class="text-[13px] truncate">{{ a.name }}<span v-if="srcOf(a.id)" class="tag ml-1.5 text-[10px]">{{ srcOf(a.id) }}</span></div>
+                <div class="text-[11px] text-faint font-mono truncate">{{ a.pkg || (a.domains || []).join(',') }}</div>
+              </div>
+              <button v-if="!a.builtin" class="btn btn-danger h-7 px-2 text-[11px]" @click="deleteApp(a)">删除</button>
             </div>
-            <button v-if="!a.builtin" class="btn btn-danger h-7 px-2 text-[11px]" @click="deleteApp(a)">删除</button>
+            <div class="flex items-center gap-1.5">
+              <select :value="a.cat" class="input h-7 px-1.5 text-[11px] flex-1 min-w-0" :disabled="catSaving === a.id" @change="changeAppCat(a, $event.target.value)">
+                <option v-for="c in APP_CATS" :key="c" :value="c">{{ c }}</option>
+              </select>
+              <button class="btn h-7 px-2 text-[11px]" :disabled="iconOneBusy === a.id" title="按包名从应用商店详情页重新拉取该应用自己的图标" @click="refetchOneIcon(a)">{{ iconOneBusy === a.id ? '拉取中' : '重拉图' }}</button>
+            </div>
           </div>
         </div>
       </div>
