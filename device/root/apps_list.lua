@@ -126,6 +126,17 @@ local function jstr(s)
   return '"' .. s .. '"'
 end
 
+local iconVer = os.getenv('ICON_VER') or ''
+
+local function hasIconFile(id)
+  if not id or id == '' or id:find('[^A-Za-z0-9_.-]') then return false end
+  local f = io.open(dir .. '/www/icons/' .. id .. '.png', 'rb')
+  if not f then return false end
+  local sz = f:seek('end', 0) or 0
+  f:close()
+  return sz > 200
+end
+
 local function buildEntry(m, domainsMap, rulesArr)
   local dl = {}
   for d in pairs(domainsMap or {}) do dl[#dl + 1] = d end
@@ -140,7 +151,8 @@ local function buildEntry(m, domainsMap, rulesArr)
     .. ',"cat":' .. jstr(m.cat ~= '' and m.cat or '其他')
     .. ',"domains":[' .. table.concat(dpart, ',') .. ']'
     .. ',"rules":[' .. table.concat(rpart, ',') .. ']'
-    .. ',"icon":' .. jstr(m.icon or m.id)
+    .. ',"icon":' .. jstr(m.icon or '')
+    .. ',"iv":' .. jstr(iconVer)
     .. ',"builtin":' .. (m.builtin and 'true' or 'false')
     .. ',"extra":' .. (m.extra and 'true' or 'false') .. '}'
 end
@@ -168,7 +180,7 @@ for i = 1, #merged do
     for d in pairs(m.doms) do doms[d] = true end
     local dd = extraDomains[m.id]
     if dd then for d in pairs(dd) do doms[d] = true end end
-    m.icon = m.id
+    m.icon = hasIconFile(m.id) and m.id or ''
     parts[#parts + 1] = buildEntry(m, doms, sortedRulesFor(m.id))
   end
 end
@@ -180,15 +192,7 @@ for _, sid in ipairs(ctx.extraApps) do
     -- 服务卡只在确有专属图标文件时才返回 icon，否则返回 '' 让前端显示首字圆标，绝不借用小米/QQ/谷歌的图标
     local ic = ''
     for _, cand in ipairs({ sid, meta.icon }) do
-      if cand and cand ~= '' then
-        local f = io.open(dir .. '/www/icons/' .. cand .. '.png', 'rb')
-        if f then
-          f:seek('end', 0)
-          if (f:seek('end', 0) or 0) > 200 then ic = cand end
-          f:close()
-          if ic ~= '' then break end
-        end
-      end
+      if hasIconFile(cand) then ic = cand; break end
     end
     local m = { id = sid, name = meta.name, pkg = meta.pkg or '', cat = meta.cat, icon = ic, builtin = true, extra = true }
     parts[#parts + 1] = buildEntry(m, extraDomains[sid], sortedRulesFor(sid))

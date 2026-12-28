@@ -35,7 +35,7 @@ const appIndex = computed(() => buildAppIndex(appsIdx.value))
 const newApp = ref({ name: '', pkg: '', domains: '' })
 const iconStatus = ref(null)
 const iconSrc = ref({})
-const APP_CATS = ['常用网站', '聊天', 'AI', '工具', '游戏', '视频', '音乐', '金融', '购物', '生活', '教育', '阅读', '下载', '招聘']
+const APP_CATS = ['常用网站', '聊天', 'AI', '工具', '游戏', '视频', '音乐', '金融', '购物', '生活', '教育', '阅读', '下载', '招聘', '网络服务', '智能家居', '办公协作']
 const catFilter = ref('全部')
 const iconVer = ref({})
 const catSaving = ref('')
@@ -47,6 +47,12 @@ const scanItems = ref([])
 const scanSel = ref({})
 const scanBusy = ref(false)
 const scanMsg = ref('')
+const scanLimit = ref(2000)
+const scanHideHave = ref(true)
+const scanPage = ref(1)
+const scanPerPage = ref(100)
+const scanImgErr = ref({})
+const badIcons = ref({})
 const iconBusy = ref('')
 const loadingRows = ref(false)
 const inflight = {}
@@ -472,7 +478,7 @@ async function loadDeviceApps() {
           const nm = a ? a.name : host
           const ak = a ? ('a:' + a.id) : ('d:' + host)
           acc[ip] = acc[ip] || {}
-          const e = acc[ip][ak] || (acc[ip][ak] = { id: a ? a.id : '', icon: a ? (a.icon || a.id) : '', name: nm, n: 0, bytes: 0 })
+          const e = acc[ip][ak] || (acc[ip][ak] = { id: a ? a.id : '', icon: a ? (a.icon || '') : '', iv: a ? (a.iv || '') : '', name: nm, n: 0, bytes: 0 })
           e.bytes += b
           e.n += 1
         }
@@ -487,7 +493,7 @@ async function loadDeviceApps() {
             const a = appOfVisitRow(appIndex.value, host, aid)
             if (!a || (!aid && isBackground(host))) continue
             acc[ip] = acc[ip] || {}
-            const e = acc[ip]['a:' + a.id] || (acc[ip]['a:' + a.id] = { id: a.id, icon: a.icon || a.id, name: a.name, n: 0, bytes: 0 })
+            const e = acc[ip]['a:' + a.id] || (acc[ip]['a:' + a.id] = { id: a.id, icon: a.icon || '', iv: a.iv || '', name: a.name, n: 0, bytes: 0 })
             e.n += cnt
           }
         }
@@ -504,7 +510,7 @@ async function loadDeviceApps() {
         const a = appOfHost(appIndex.value, host)
         const nm = a ? a.name : etld(host)
         acc[ip] = acc[ip] || {}
-        const x = acc[ip][nm] || (acc[ip][nm] = { id: a ? a.id : '', icon: a ? (a.icon || a.id) : '', name: nm, n: 0, bytes: 0 })
+        const x = acc[ip][nm] || (acc[ip][nm] = { id: a ? a.id : '', icon: a ? (a.icon || '') : '', iv: a ? (a.iv || '') : '', name: nm, n: 0, bytes: 0 })
         x.n += 1
       }
     }
@@ -716,7 +722,30 @@ async function loadIconStatus() {
 
 const SRC_NAMES = { itunes: 'App Store', yyb: '应用宝', play: 'Play', fav: '站点图标', manual: '手动', search: '旧索引' }
 function srcOf(id) { return SRC_NAMES[iconSrc.value[id]] || '' }
-function iconUrlOf(id) { const v = iconVer.value[id]; return ICON + id + '.png' + (v ? '?v=' + v : '') }
+function iconUrlOf(id, a) {
+  const iid = (a && a.icon) || ''
+  const useId = a ? iid : id
+  if (!useId || badIcons.value[useId]) return ''
+  const v = (a && a.iv) || iconVer.value[id] || ''
+  return ICON + useId + '.png' + (v ? '?v=' + v : '')
+}
+function onAppImgErr(a) {
+  const useId = (a && a.icon) || ''
+  if (useId) badIcons.value = { ...badIcons.value, [useId]: true }
+}
+function appIconSrc(a) {
+  const iid = (a && a.icon) || ''
+  if (!iid || badIcons.value[iid]) return ''
+  const iv = (a && a.iv) || ''
+  return ICON + iid + '.png' + (iv ? '?v=' + iv : '')
+}
+function scanIconUrl(it) {
+  if (!it || !it.icon || scanImgErr.value[it.pkg]) return ''
+  return it.icon
+}
+function onScanImgErr(it) {
+  if (it && it.pkg) scanImgErr.value = { ...scanImgErr.value, [it.pkg]: true }
+}
 const srcStats = computed(() => {
   const m = { itunes: 0, yyb: 0, play: 0 }
   for (const k in iconSrc.value) { const v = iconSrc.value[k]; if (m[v] !== undefined) m[v]++ }
@@ -748,7 +777,8 @@ async function refetchOneIcon(a) {
   try {
     const r = await qcg('/iconfetch?action=one&force=1&id=' + encodeURIComponent(a.id), 60000)
     iconVer.value = { ...iconVer.value, [a.id]: Date.now() }
-    await loadIconStatus()
+    badIcons.value = {}
+    await loadIconStatus(); await loadApps()
     toast.value = (r && r.ok) ? ('已按包名重拉「' + a.name + '」的图标（来源：' + (SRC_NAMES[r.src] || r.src) + '）') : ('未能找到「' + a.name + '」的精确商店图标，已保留原图')
   } catch (e) { toast.value = '重拉失败：' + e.message } finally { iconOneBusy.value = '' }
 }
@@ -769,78 +799,121 @@ onMounted(() => {
 onUnmounted(() => { if (iconFixTimer) clearInterval(iconFixTimer) })
 
 watch(scanSrc, v => {
-  scanMode.value = v === 'yyb' ? 'hot' : 'new'
+  scanMode.value = v === 'yyb' ? 'hot' : 'hot'
   scanItems.value = []
   scanSel.value = {}
   scanMsg.value = ''
+  scanPage.value = 1
+  scanImgErr.value = {}
+})
+watch(scanLimit, () => { if (scanItems.value.length) scanSearch() })
+watch(scanHideHave, () => { scanPage.value = 1 })
+
+const scanFreshCount = computed(() => scanItems.value.filter(it => it.have !== 'yes').length)
+const scanHaveCount = computed(() => scanItems.value.length - scanFreshCount.value)
+const scanVisibleItems = computed(() => scanHideHave.value ? scanItems.value.filter(it => it.have !== 'yes') : scanItems.value)
+const scanPages = computed(() => Math.max(1, Math.ceil(scanVisibleItems.value.length / scanPerPage.value)))
+const scanPageItems = computed(() => {
+  const p = Math.min(Math.max(1, scanPage.value), scanPages.value)
+  return scanVisibleItems.value.slice((p - 1) * scanPerPage.value, p * scanPerPage.value)
 })
 
 async function scanSearch() {
-  // 关键词模式但没输入：本次按列表模式请求，但不改动用户选择的模式
+  // 关键词模式但没输入：本次按热门列表模式请求
   const kw = scanQ.value.trim()
   const useKw = scanMode.value === 'kw' && !!kw
-  const listMode = scanMode.value === 'kw' ? (scanSrc.value === 'yyb' ? 'hot' : 'new') : scanMode.value
-  scanMsg.value = (scanMode.value === 'kw' && !kw)
-    ? '未输入关键词，本次显示' + (scanSrc.value === 'yyb' ? '热门应用' : '商店新品')
-    : ''
+  const listMode = scanMode.value === 'kw' ? 'hot' : scanMode.value
   scanBusy.value = true
   scanItems.value = []
   scanSel.value = {}
+  scanImgErr.value = {}
+  scanPage.value = 1
+  scanMsg.value = (scanMode.value === 'kw' && !kw) ? '未输入关键词，本次按热门模式搜索' : ''
+  const t0 = Date.now()
   try {
-    const qs = new URLSearchParams({ action: 'search', src: scanSrc.value })
-    if (useKw) qs.set('q', kw)
-    else qs.set('list', listMode)
-    const d = await qcg('/appsearch?' + qs.toString(), 60000)
+    const qs = new URLSearchParams({ action: 'search', src: scanSrc.value, limit: String(scanLimit.value) })
+    if (useKw) { qs.set('q', kw); qs.set('list', 'kw') } else { qs.set('list', listMode) }
+    const d = await qcg('/appsearch?' + qs.toString(), 200000)
     if (d && d.ok === false) { scanMsg.value = d.msg || '搜索失败'; return }
     const items = (d && d.items) || []
     scanItems.value = items
-    if (!items.length) scanMsg.value = '没有找到应用'
+    const secs = ((Date.now() - t0) / 1000).toFixed(1)
+    const fresh = items.filter(it => it.have !== 'yes').length
+    if (!items.length) {
+      scanMsg.value = '没有找到应用（耗时 ' + secs + 's）'
+    } else {
+      scanMsg.value = '共找到 ' + items.length + ' 个应用：新应用 ' + fresh + ' 个、已收录 ' + (items.length - fresh) + ' 个'
+        + (scanHideHave.value ? '（已自动隐藏已收录项）' : '') + '，耗时 ' + secs + 's'
+    }
   } catch (e) {
     scanMsg.value = '搜索失败：' + e.message
   } finally { scanBusy.value = false }
 }
 
 function scanToggle(it) {
+  if (!it || it.have === 'yes') return
   const k = it.pkg
   if (scanSel.value[k]) delete scanSel.value[k]
   else scanSel.value[k] = it
   scanSel.value = { ...scanSel.value }
 }
 
-function scanToggleAll(on) {
+function scanTogglePage(on) {
+  const m = { ...scanSel.value }
+  for (const it of scanPageItems.value) {
+    if (it.have === 'yes') continue
+    if (on) m[it.pkg] = it
+    else delete m[it.pkg]
+  }
+  scanSel.value = m
+}
+
+function scanToggleAllFresh(on) {
+  if (!on) { scanSel.value = {}; return }
+  const fresh = scanItems.value.filter(it => it.have !== 'yes')
+  if (fresh.length > 80 && !window.confirm('将勾选全部 ' + fresh.length + ' 个未收录应用（导入选集较大，建议先用关键词或分类缩小范围），确认全选？')) return
   const m = {}
-  if (on) for (const it of scanItems.value) if (it.have !== 'yes') m[it.pkg] = it
+  for (const it of fresh) m[it.pkg] = it
   scanSel.value = m
 }
 
 const scanSelCount = computed(() => Object.keys(scanSel.value).length)
 
 async function scanImport() {
-  const list = Object.values(scanSel.value)
-  if (!list.length) { scanMsg.value = '请先勾选要导入的应用'; return }
+  const list = Object.values(scanSel.value).filter(it => it.have !== 'yes')
+  if (!list.length) { scanMsg.value = '请先勾选要导入的新应用'; return }
   const cats = Array.from(new Set(list.map(x => x.cat || '工具'))).join(' / ')
   if (!window.confirm('把勾选的 ' + list.length + ' 个应用导入特征库？\n\n分类：' + cats + '\n图标：自动从商店下载')) return
   scanBusy.value = true
   // uhttpd 对 URL 长度有限制（>6KB 直接断连），改为 POST body + 分批
   const BATCH = 15
-  let done = 0
-  let lastHave = ''
+  let processed = 0
+  let addedTotal = 0
+  let skippedTotal = 0
+  const okPkgs = {}
   try {
     for (let i = 0; i < list.length; i += BATCH) {
       const chunk = list.slice(i, i + BATCH)
       const items = chunk.map(x => [x.pkg, (x.name || '').replace(/[;=|]/g, ' ').trim(), x.cat || '工具', x.icon || ''].join('=')).join(';')
       const body = 'action=import&items=' + encodeURIComponent(items)
-      const d = await qcg('/appsearch', 150000, 'POST', body)
+      const d = await qcg('/appsearch', 200000, 'POST', body)
       if (!d || d.ok !== true) throw new Error((d && d.msg) || '返回异常')
-      done += chunk.length
-      lastHave = d.have
-      scanMsg.value = '导入中 ' + done + '/' + list.length + '…'
+      processed += chunk.length
+      addedTotal += (Number(d.added) || 0)
+      skippedTotal += (Number(d.skipped) || 0)
+      for (const x of chunk) okPkgs[x.pkg] = true
+      // 已导入的项立即标记已收录（开了隐藏已收录时会马上从列表消失，剩余全是可添加的新应用）
+      scanItems.value = scanItems.value.map(s => okPkgs[s.pkg] ? { ...s, have: 'yes' } : s)
+      const sel = { ...scanSel.value }
+      for (const x of chunk) delete sel[x.pkg]
+      scanSel.value = sel
+      scanMsg.value = '导入中 ' + processed + '/' + list.length + '（新增 ' + addedTotal + '）…'
     }
-    scanMsg.value = '已导入 ' + done + ' 个应用（图标 ' + (lastHave || '—') + ' 个）'
+    scanMsg.value = '导入完成：新增 ' + addedTotal + ' 个应用' + (skippedTotal ? '，跳过已收录 ' + skippedTotal + ' 个' : '') + '。图标已并行下载。'
     scanSel.value = {}
     await loadApps(); await loadIconStatus()
   } catch (e) {
-    scanMsg.value = '导入失败（已导入 ' + done + '/' + list.length + '）：' + e.message
+    scanMsg.value = '导入中断（已处理 ' + processed + '/' + list.length + '，新增 ' + addedTotal + '）：' + e.message
     await loadApps(); await loadIconStatus()
   } finally { scanBusy.value = false }
 }
@@ -1158,7 +1231,8 @@ watch(tab, v => {
               <td class="td">
                 <div class="flex flex-wrap gap-1.5 w-[300px] overflow-hidden">
                   <span v-for="a in (appByIp[c.ip] || [])" :key="a.name" class="inline-flex items-center gap-1 h-[22px] pl-0.5 pr-2 rounded-md bg-raised">
-                    <img v-if="a.id" :src="ICON + (a.icon || a.id) + '.png'" class="w-[18px] h-[18px] rounded object-contain bg-surface" @error="e => e.target.style.visibility = 'hidden'" />
+                    <img v-if="appIconSrc(a)" :src="appIconSrc(a)" class="w-[18px] h-[18px] rounded object-contain bg-surface" @error="onAppImgErr(a)" />
+                    <span v-else class="w-[18px] h-[18px] rounded bg-primary/15 text-primary text-[10px] flex items-center justify-center shrink-0">{{ (a.name || '?').slice(0, 1) }}</span>
                     <span class="text-[11px]">{{ a.name }}</span>
                     <span class="text-[10px] text-faint">{{ a.bytes ? bytes(a.bytes) : a.n }}</span>
                   </span>
@@ -1216,7 +1290,8 @@ watch(tab, v => {
 
           <div v-if="(appByIp[c.ip] || []).length" class="flex flex-wrap gap-1.5 mt-2">
             <span v-for="a in appByIp[c.ip]" :key="a.name" class="inline-flex items-center gap-1 h-[20px] pl-0.5 pr-1.5 rounded-md bg-raised">
-              <img v-if="a.id" :src="ICON + (a.icon || a.id) + '.png'" class="w-4 h-4 rounded object-contain" @error="e => e.target.style.visibility = 'hidden'" />
+              <img v-if="appIconSrc(a)" :src="appIconSrc(a)" class="w-4 h-4 rounded object-contain" @error="onAppImgErr(a)" />
+              <span v-else class="w-4 h-4 rounded bg-primary/15 text-primary text-[9px] flex items-center justify-center shrink-0">{{ (a.name || '?').slice(0, 1) }}</span>
               <span class="text-[10px]">{{ a.name }}</span>
               <span v-if="a.bytes" class="text-[9px] text-faint">{{ bytes(a.bytes) }}</span>
             </span>
@@ -1482,51 +1557,80 @@ watch(tab, v => {
       <div class="card">
         <div class="card-header">
           <span class="card-title">搜刮商店应用</span>
-          <span class="text-[11px] text-faint">从应用宝 / Google Play 抓取应用本体信息（名称、分类、图标均取自应用详情页，非推广位）</span>
+          <span class="text-[11px] text-faint">自动识别已收录并默认隐藏，列表里显示的都是可以直接勾选导入的新应用</span>
         </div>
         <div class="card-body space-y-3">
           <div class="flex flex-wrap items-center gap-2">
-            <select v-model="scanSrc" class="input w-[150px]">
+            <select v-model="scanSrc" class="input w-[140px]">
               <option value="yyb">应用宝</option>
               <option value="play">Google Play</option>
             </select>
-            <select v-model="scanMode" class="input w-[130px]">
+            <select v-model="scanMode" class="input w-[240px]">
               <template v-if="scanSrc === 'yyb'">
-                <option value="hot">热门应用</option>
-                <option value="kw">关键词搜索</option>
+                <option value="hot">热门全量（榜单+分类+热词，约 2000 个）</option>
+                <option value="top">热门精选（核心榜单，约 600 个）</option>
+                <option value="kw">关键词搜索（多个词用空格分隔）</option>
               </template>
               <template v-else>
-                <option value="new">商店新品</option>
-                <option value="kw">关键词搜索</option>
+                <option value="hot">多分类热门（约 100 个）</option>
+                <option value="kw">关键词搜索（多个词用空格分隔）</option>
               </template>
             </select>
-            <input v-if="scanMode === 'kw'" v-model="scanQ" class="input w-[200px]" placeholder="如：短剧、工具" @keyup.enter="scanSearch" />
-            <button class="btn btn-primary" :disabled="scanBusy" @click="scanSearch">{{ scanBusy ? '搜索中…' : '搜索' }}</button>
-            <span v-if="scanMsg" class="text-[12px] text-signal">{{ scanMsg }}</span>
+            <input v-if="scanMode === 'kw'" v-model="scanQ" class="input w-[240px]" placeholder="如：短剧 小说 AI（空格分隔多词）" @keyup.enter="scanSearch" />
+            <select v-if="scanSrc === 'yyb' && scanMode !== 'kw'" v-model="scanLimit" class="input w-[150px]" title="单次最大返回条数">
+              <option :value="200">上限 200 条</option>
+              <option :value="500">上限 500 条</option>
+              <option :value="1000">上限 1000 条</option>
+              <option :value="2000">上限 2000 条</option>
+              <option :value="5000">尽量全部（≤5000）</option>
+            </select>
+            <button class="btn btn-primary" :disabled="scanBusy" @click="scanSearch">{{ scanBusy ? '搜索中…（全量约 15~25 秒）' : '搜索' }}</button>
           </div>
+          <div v-if="scanMsg" class="text-[12px] text-signal">{{ scanMsg }}</div>
 
           <div v-if="scanItems.length" class="space-y-2">
-            <div class="flex items-center gap-3 text-[12px] text-muted">
-              <span>共 {{ scanItems.length }} 条<span v-if="scanItems.length >= 60" class="text-faint">（已达上限，可换关键词）</span>，已勾选 {{ scanSelCount }}</span>
-              <button class="btn h-7 px-2 text-[11px]" @click="scanToggleAll(true)">全选未收录</button>
-              <button class="btn h-7 px-2 text-[11px]" @click="scanToggleAll(false)">清空</button>
-              <button class="btn btn-primary h-7 px-2 text-[11px]" :disabled="scanBusy" @click="scanImport">导入选中</button>
-            </div>
-            <div class="max-h-[320px] overflow-auto rounded-[4px] border border-line divide-y divide-line">
-              <label v-for="it in scanItems" :key="it.pkg"
-                class="flex items-center gap-3 px-3 py-2 text-[12px] hover:bg-raised/60"
-                :class="it.have === 'yes' ? 'opacity-50' : 'cursor-pointer'">
-                <input type="checkbox" :checked="!!scanSel[it.pkg]" :disabled="it.have === 'yes'" @change="scanToggle(it)" />
-                <img :src="ICON + it.pkg + '.png'" class="w-6 h-6 rounded bg-raised object-contain" @error="e => e.target.style.visibility = 'hidden'" />
-                <span class="flex-1 truncate">{{ it.name || it.pkg.split('.').pop() }}</span>
-                <span class="text-[11px] text-faint font-mono truncate max-w-[220px]">{{ it.pkg }}</span>
-                <span class="tag text-[10px]">{{ it.cat || '工具' }}</span>
-                <span class="tag text-[10px]">{{ it.src === 'yyb' ? '应用宝' : 'Play' }}</span>
-                <span v-if="it.have === 'yes'" class="tag text-[10px]">已收录</span>
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-2 text-[12px] text-muted">
+              <span>共 {{ scanItems.length }} 个：可添加 {{ scanFreshCount }} 个、已收录 {{ scanHaveCount }} 个</span>
+              <label class="inline-flex items-center gap-1 cursor-pointer select-none">
+                <input type="checkbox" v-model="scanHideHave" /> 隐藏已收录
               </label>
+              <span class="text-faint">|</span>
+              <span>已勾选 {{ scanSelCount }}</span>
+              <button class="btn h-7 px-2 text-[11px]" :disabled="scanBusy" @click="scanTogglePage(true)">全选本页</button>
+              <button class="btn h-7 px-2 text-[11px]" :disabled="scanBusy" @click="scanToggleAllFresh(true)">全选全部新应用</button>
+              <button class="btn h-7 px-2 text-[11px]" :disabled="scanBusy" @click="scanToggleAllFresh(false)">清空勾选</button>
+              <button class="btn btn-primary h-7 px-2 text-[11px]" :disabled="scanBusy || scanSelCount === 0" @click="scanImport">导入已选（{{ scanSelCount }}）</button>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[12px] text-faint">
+              <span>当前显示 {{ scanVisibleItems.length }} 个（第 {{ Math.min(scanPage, scanPages) }} / {{ scanPages }} 页，每页 {{ scanPerPage }} 个）</span>
+              <div class="flex items-center gap-1">
+                <button class="btn h-7 px-2 text-[11px]" :disabled="scanPage <= 1" @click="scanPage = 1">首页</button>
+                <button class="btn h-7 px-2 text-[11px]" :disabled="scanPage <= 1" @click="scanPage = Math.max(1, scanPage - 1)">上一页</button>
+                <button class="btn h-7 px-2 text-[11px]" :disabled="scanPage >= scanPages" @click="scanPage = Math.min(scanPages, scanPage + 1)">下一页</button>
+                <button class="btn h-7 px-2 text-[11px]" :disabled="scanPage >= scanPages" @click="scanPage = scanPages">末页</button>
+              </div>
+            </div>
+            <div class="max-h-[420px] overflow-auto rounded-[4px] border border-line divide-y divide-line">
+              <label v-for="it in scanPageItems" :key="it.pkg"
+                class="flex items-center gap-3 px-3 py-2 text-[12px]"
+                :title="it.have === 'yes' ? '已在特征库中：' + (it.hit || it.name) : it.name"
+                :class="it.have === 'yes' ? 'opacity-45 cursor-not-allowed' : 'hover:bg-raised/60 cursor-pointer'">
+                <input type="checkbox" :checked="!!scanSel[it.pkg]" :disabled="it.have === 'yes' || scanBusy" @change="scanToggle(it)" />
+                <span class="relative w-6 h-6 rounded bg-raised shrink-0 overflow-hidden flex items-center justify-center">
+                  <img v-if="scanIconUrl(it)" :src="scanIconUrl(it)" class="w-6 h-6 object-contain" loading="lazy" @error="onScanImgErr(it)" />
+                  <span v-else class="w-6 h-6 bg-primary/15 text-primary text-[11px] flex items-center justify-center">{{ (it.name || '?').slice(0, 1) }}</span>
+                </span>
+                <span class="flex-1 truncate">{{ it.name || it.pkg.split('.').pop() }}</span>
+                <span class="text-[11px] text-faint font-mono truncate max-w-[220px] hidden sm:inline">{{ it.pkg }}</span>
+                <span class="tag text-[10px]">{{ it.cat || '工具' }}</span>
+                <span v-if="it.have === 'yes'" class="tag text-[10px] text-signal" :title="'匹配已有：' + (it.hit || it.name)">已收录</span>
+              </label>
+              <div v-if="!scanPageItems.length" class="px-3 py-4 text-[12px] text-faint">
+                {{ scanFreshCount === 0 ? '这批结果已全部收录进特征库了。可换「关键词搜索」或点上方「关键词」换个方向搜刮。' : '本页没有未收录的应用。' }}
+              </div>
             </div>
           </div>
-          <div v-else-if="!scanBusy" class="text-[12px] text-faint">选择来源后点「搜索」。</div>
+          <div v-else-if="!scanBusy" class="text-[12px] text-faint">选择来源和模式后点「搜索」。默认「热门全量」并发抓取应用宝各排行榜、20 个应用分类、游戏分类及 46 个热门领域词，可搜出约 2000 个应用。</div>
         </div>
       </div>
 
@@ -1535,7 +1639,8 @@ watch(tab, v => {
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-2">
           <div v-for="a in cat.list" :key="a.id" class="card p-3 space-y-2">
             <div class="flex items-center gap-3">
-              <img :src="iconUrlOf(a.id)" class="w-9 h-9 rounded-lg bg-raised object-contain shrink-0" @error="(e) => e.target.style.visibility = 'hidden'" />
+              <img v-if="iconUrlOf(a.id, a)" :src="iconUrlOf(a.id, a)" class="w-9 h-9 rounded-lg bg-raised object-contain shrink-0" @error="onAppImgErr(a)" />
+              <div v-else class="w-9 h-9 rounded-lg bg-primary/15 text-primary text-[13px] font-medium flex items-center justify-center shrink-0">{{ (a.name || '?').slice(0, 1) }}</div>
               <div class="min-w-0 flex-1">
                 <div class="text-[13px] truncate">{{ a.name }}<span v-if="srcOf(a.id)" class="tag ml-1.5 text-[10px]">{{ srcOf(a.id) }}</span></div>
                 <div class="text-[11px] text-faint font-mono truncate">{{ a.pkg || (a.domains || []).join(',') }}</div>

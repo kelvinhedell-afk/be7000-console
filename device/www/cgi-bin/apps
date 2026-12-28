@@ -193,4 +193,6 @@ if [ "$action" = "setdom" ]; then
 fi
 
 # 列表输出交给 apps_list.lua：按包名合并去重 + 挂载 app_domains.tsv 精确规则 + @app 补充服务卡片
-MON_DIR=/data/monitor lua /data/monitor/apps_list.lua
+# ICON_VER 随图标文件/目录更新时间变化：前端图标 URL 带 ?v=ICON_VER，图标更新后浏览器立即拉新，杜绝旧缓存串图
+IV="$(date -r /data/monitor/icons_src.tsv +%s 2>/dev/null || echo 0)_$(date -r /data/monitor/www/icons +%s 2>/dev/null || echo 0)"
+MON_DIR=/data/monitor ICON_VER="$IV" lua /data/monitor/apps_list.lua

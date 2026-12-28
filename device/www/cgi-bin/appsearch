@@ -42,7 +42,7 @@ body=""
 if [ "$REQUEST_METHOD" = "POST" ]; then
   bl=${CONTENT_LENGTH:-0}
   case "$bl" in ""|*[!0-9]*) bl=0 ;; esac
-  [ "$bl" -gt 32768 ] && bl=32768
+  [ "$bl" -gt 65536 ] && bl=65536
   [ "$bl" -gt 0 ] && body=$(head -c "$bl" 2>/dev/null)
 fi
 param() {
@@ -71,198 +71,301 @@ urldecode() {
 action=$(urldecode "$(param action)")
 src=$(urldecode "$(param src)")
 q=$(param q)
-list=$(param list)
-cat=$(param cat)
+list=$(urldecode "$(param list)")
+cat=$(urldecode "$(param cat)")
+LIMIT=$(urldecode "$(param limit)")
+case "$LIMIT" in ""|*[!0-9]*) LIMIT=2000 ;; esac
+[ "$LIMIT" -lt 1 ] && LIMIT=2000
+[ "$LIMIT" -gt 5000 ] && LIMIT=5000
 
-json_esc() { printf '%s' "$1" | awk '{ gsub(/[[:cntrl:]]/, ""); gsub(/\|/, "/"); printf "%s", $0 }'; }
-jout() { printf '%s' "$1" | awk '{ gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/[[:cntrl:]]/, " "); printf "%s", $0 }'; }
+# 单进程 awk：一次读入库表建立包名/id/规范化名称索引，再逐行计算 have 与 JSON（绝不循环 fork 子进程）
+# 输入 TSV：pkg \t name \t cat \t icon
+emit_file() {
+  ef_file=$1
+  ef_src=$2
+  ef_lim=$3
+  # 注意：apps.tsv / custom-apps.tsv 虽叫 .tsv 实为竖线 | 分隔；候选行文件才是 \t 分隔。统一 FS='|' 后用 split 显式按文件切分。
+  awk -F'|' -v cu="$CUSTOM" -v src="$ef_src" -v lim="$ef_lim" '
+  function norm(s) {
+    s = tolower(s)
+    gsub(/[[:space:][:punct:]]/, "", s)
+    return s
+  }
+  function jout(s,   t) {
+    t = s
+    gsub(/[[:cntrl:]]/, " ", t)
+    gsub(/\\/, "\\\\", t)
+    gsub(/"/, "\\\"", t)
+    return t
+  }
+  BEGIN { printf "{\"ok\":true,\"items\":[" }
+  {
+    if (FILENAME == ARGV[1] || FILENAME == cu) {
+      if ($1 != "") {
+        haveId[$1] = $2
+        if ($3 != "") { lp = tolower($3); havePkg[lp] = $2 }
+      }
+      if ($2 != "") { kn = norm($2); if (kn != "" && !(kn in haveName)) haveName[kn] = $2 }
+      next
+    }
+  }
+  NF >= 1 && $0 != "" {
+    if (cnt >= lim) exit
+    nt = split($0, t, "\t")
+    if (nt < 2 || t[1] == "") next
+    pkg = t[1]
+    lp = tolower(pkg)
+    nm = t[2]
+    nn = norm(nm)
+    hit = ""
+    if (lp in havePkg) hit = havePkg[lp]
+    else if (pkg in haveId) hit = haveId[pkg]
+    else if (nn != "") { if (nn in haveName) hit = haveName[nn] }
+    hv = (hit != "") ? "yes" : "no"
+    cnt++
+    printf "%s{\"name\":\"%s\",\"pkg\":\"%s\",\"cat\":\"%s\",\"icon\":\"%s\",\"src\":\"%s\",\"have\":\"%s\",\"hit\":\"%s\"}", \
+      (cnt > 1 ? "," : ""), jout(nm), jout(pkg), jout(t[3]), jout(t[4]), jout(src), hv, jout(hit)
+  }
+  END { printf "]}" }
+  ' "$APPS" "$CUSTOM" "$ef_file"
+}
 
-# 输出 JSON 数组：stdin 每行 pkg|name|cat|icon|source
-emit() {
-  printf '{"ok":true,"items":['
-  first=1
-  while IFS='|' read -r pkg name ecat icon source; do
-    [ -z "$pkg" ] && continue
-    case "$pkg" in *[!A-Za-z0-9._-]*) continue ;; esac
-    [ $first -eq 0 ] && printf ','
-    first=0
-    seen="no"
-    awk -F'|' -v p="$pkg" '$3==p{found=1} END{exit !found}' "$APPS" "$CUSTOM" 2>/dev/null && seen="yes"
-    printf '{"name":"%s","pkg":"%s","cat":"%s","icon":"%s","src":"%s","have":"%s"}' "$(jout "$name")" "$(jout "$pkg")" "$(jout "$ecat")" "$(jout "$icon")" "$(jout "$source")" "$seen"
+PH_MD5_LIST="b8a0bf372c762e966cc99ede8682bc71 95ac6da14da2b32a759491d0197c8181 1b265873a6a11a032d79de1ae1ff08ff 2e20b3ff01cb18afc204b0d684b3d424 a981eac16aa5313d252c39c641526845"
+
+is_ph_file() {
+  pf=$1
+  [ -s "$pf" ] || return 0
+  pf_sz=$(wc -c < "$pf" | tr -d ' ')
+  [ "$pf_sz" = "4286" ] && return 0
+  pf_m=$(md5sum "$pf" 2>/dev/null | cut -d' ' -f1)
+  for bad in $PH_MD5_LIST; do
+    if [ "$pf_m" = "$bad" ]; then return 0; fi
   done
-  printf ']}'
+  return 1
 }
 
 if [ "$action" = "import" ]; then
-  # 导入选中：pkg=name=cat=icon;pkg=...（POST，icon 可为空）
-  # 图标按下载地址下载后用 libmeta.lua imgcheck 校验图片魔数（防 HTML 错误页/推广图）；记录来源标签；找不到图再退回 ifetch.sh 按包名精确拉
   items=$(urldecode "$(param items)")
   dcat=$(urldecode "$(param cat)")
   ICONS=/data/monitor/www/icons
   mkdir -p "$ICONS" 2>/dev/null
   LSRC=/data/monitor/icons_src.tsv
   touch "$LSRC" 2>/dev/null
-  # 先收集本次导入的新行到临时文件，一次性原子并入 CUSTOM，避免并发追加交错
-  NIMP=/tmp/appimp.$$
-  : > "$NIMP"
-  echo "$items" | tr ';' '\n' | while IFS='=' read -r pkg name icate icon; do
-    [ -z "$pkg" ] && continue
-    case "$pkg" in *[!A-Za-z0-9._-]*) continue ;; esac
-    if awk -F'|' -v p="$pkg" '$3==p{found=1} END{exit !found}' "$APPS" "$CUSTOM" "$NIMP" 2>/dev/null; then
-      continue
-    fi
-    cat="$icate"
-    [ -z "$cat" ] && cat="$dcat"
-    case "$cat" in
-      游戏|视频|音乐|聊天|金融|购物|下载|招聘|生活|教育|阅读|工具|常用网站|AI|网络服务|智能家居|办公协作) ;;
-      *) cat="工具" ;;
-    esac
-    nm=$(json_esc "$name")
-    cid="user_$pkg"
-    # 自动从 app_domains.tsv 补齐该包名的 suffix 域名特征（第 5 列），让新导入应用立即参与域名识别
-    ddoms=$(awk -F'|' -v p="$pkg" '$1==p && $2=="suffix" { d=tolower($3); sub(/^\*\./, "", d); if (d != "" && !seen[d]++) o = (o == "" ? "" : o ",") d } END { printf "%s", o }' /data/monitor/app_domains.tsv 2>/dev/null)
-    printf '%s|%s|%s|%s|%s\n' "$cid" "$nm" "$pkg" "$cat" "$ddoms" >> "$NIMP"
-    okicon=0
-    if [ -n "$icon" ]; then
-      case "$icon" in
-        http://*|https://*)
-          u128=$(printf '%s' "$icon" | sed 's#/[0-9]\{1,4\}$#/128#')
-          case "$u128" in *play-lh.googleusercontent.com*) PX="-x http://127.0.0.1:7890" ;; *) PX="" ;; esac
-          TMPIMG="/tmp/aimp.$$"
-          if curl $PX -sL -m 15 -A "Mozilla/5.0" -o "$TMPIMG" "$u128" </dev/null 2>/dev/null \
-             && lua /data/monitor/libmeta.lua imgcheck "$TMPIMG" 800 >/dev/null 2>&1; then
-            mv -f "$TMPIMG" "$ICONS/$cid.png"
-            okicon=1
-            isrc="yyb"
-            case "$icon" in *play-lh*) isrc="play" ;; esac
-            printf '%s|%s\n' "$cid" "$isrc" >> "$LSRC.up"
-          fi
-          rm -f "$TMPIMG"
-          ;;
-      esac
-    fi
-    # 兜底：商店 URL 失败时调用精确包名 ifetch.sh（内部带 imgcheck 且按包名核对详情页）
-    if [ "$okicon" = "0" ]; then
-      /data/monitor/ifetch.sh "$cid" >/dev/null 2>&1
-    fi
+
+  D=/tmp/appimp.$$
+  rm -rf "$D"; mkdir -p "$D/url"
+  LOCK=/tmp/.appimp.lock
+  trap 'rm -rf "$D"; rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
+
+  printf '%s' "$items" | tr ';' '\n' > "$D/raw.txt"
+  # 单次 awk 解析 + 初筛（库内查重 + 批次内去重 + 字符净化 + 域名补全）
+  awk -F'=' -v OFS='|' -v ap="$APPS" -v cu="$CUSTOM" -v dcat="$dcat" '
+    function norm(s) {
+      s = tolower(s)
+      gsub(/[[:space:][:punct:]]/, "", s)
+      return s
+    }
+    FILENAME == ap || FILENAME == cu {
+      split($0, b, "|")
+      if (b[1] != "") { hid[b[1]] = 1; if (b[3] != "") hp[tolower(b[3])] = 1 }
+      if (b[2] != "") hn[norm(b[2])] = 1
+      next
+    }
+    FILENAME == "/data/monitor/app_domains.tsv" {
+      split($0, b, "|")
+      if (b[1] != "" && b[2] == "suffix") {
+        d = tolower(b[3]); sub(/^\*\./, "", d)
+        if (d != "" && !sd[b[1] SUBSEP d]++) { doms[b[1]] = (doms[b[1]] == "" ? "" : doms[b[1]] ",") d }
+      }
+      next
+    }
+    NF >= 3 {
+      pkg = $1; name = $2; icate = $3
+      ic = ""; for (i = 4; i <= NF; i++) { if (i > 4) ic = ic "="; ic = ic $i }
+      gsub(/^[ \t]+|[ \t]+$/, "", pkg)
+      if (pkg == "" || pkg ~ /[^A-Za-z0-9._-]/) next
+      lp = tolower(pkg)
+      nn = norm(name)
+      if (lp in hp || pkg in hid) { sk1++; next }
+      if (nn != "") { if (nn in hn) { sk1++; next } }
+      if (lp in bpkg) { sk2++; next }
+      if (nn != "") { if (nn in bname) { sk2++; next } }
+      bpkg[lp] = 1; if (nn != "") bname[nn] = 1
+      gsub(/[|"`\\]/, "", name)
+      gsub(/[\r\n\t]/, " ", name)
+      if (name == "") name = pkg
+      cat = icate
+      if (cat == "") cat = dcat
+      if (cat !~ /^(游戏|视频|音乐|聊天|金融|购物|下载|招聘|生活|教育|阅读|工具|常用网站|AI|网络服务|智能家居|办公协作)$/) cat = "工具"
+      printf "%s|%s|%s|%s|%s\t%s\n", "user_" pkg, name, pkg, cat, doms[pkg], ic
+      added++
+    }
+    END { printf "%d\t%d", added+0, sk1+sk2+0 > "/dev/stderr" }
+  ' "$APPS" "$CUSTOM" /data/monitor/app_domains.tsv "$D/raw.txt" > "$D/rows.tsv" 2>"$D/stat.txt"
+  added=$(sed -n 's/\t.*//p' "$D/stat.txt" 2>/dev/null)
+  skipped=$(sed -n 's/.*\t//p' "$D/stat.txt" 2>/dev/null)
+  case "$added" in ""|*[!0-9]*) added=0 ;; esac
+  case "$skipped" in ""|*[!0-9]*) skipped=0 ;; esac
+
+  # 原子合并进 CUSTOM（锁保护并发导入）
+  i=0
+  while ! mkdir "$LOCK" 2>/dev/null; do
+    i=$((i + 1)); [ "$i" -gt 10 ] && break
+    sleep 1
   done
-  if [ -s "$NIMP" ]; then
-    cat "$NIMP" >> "$CUSTOM"
-    if [ -f "$LSRC.up" ]; then
-      cat "$LSRC.up" >> "$LSRC"
-      awk -F'|' '$1!="" && $2!="" { if (!($1 in v)) ord[++n]=$1; v[$1]=$2 } END { for (i=1;i<=n;i++) print ord[i] "|" v[ord[i]] }' "$LSRC" > "$LSRC.t" 2>/dev/null && cat "$LSRC.t" > "$LSRC"
-      rm -f "$LSRC.t" "$LSRC.up"
-    fi
+  if [ -s "$D/rows.tsv" ]; then
+    TMPCT="$D/merged.tsv"
+    cut -f1 "$D/rows.tsv" > "$D/rows_only.txt"
+    cat "$CUSTOM" "$D/rows_only.txt" > "$TMPCT"
+    awk -F'|' '$1 != "" { if (!seen[$1]++) print }' "$TMPCT" > "$D/merged.u" && cat "$D/merged.u" > "$CUSTOM"
   fi
-  rm -f "$NIMP"
+  rmdir "$LOCK" 2>/dev/null
+  sh /data/monitor/domain_rules_sync.sh >/dev/null 2>&1
+
+  # 先并行下载商店直给图标 URL（快、准、无需详情页二次搜索），失败的少数再交给 ifetch.sh 精确兜底
+  if [ -s "$D/rows.tsv" ]; then
+    awk -F'\t' '{ n = split($1, a, "|"); print a[1] "\t" $2 }' "$D/rows.tsv" > "$D/idurl.tsv"
+    pcount=0
+    while IFS="$(printf '\t')" read -r cid url; do
+      [ -z "$cid" ] && continue
+      (
+        if [ -n "$url" ]; then
+          case "$url" in
+            http://*|https://*)
+              case "$url" in *myapp.com*|*qpic.cn*) PX="" ;; *) PX="-x http://127.0.0.1:7890" ;; esac
+              u128=$(printf '%s' "$url" | sed 's#/[0-9]\{1,4\}$#/128#')
+              dl_ok=0
+              for uu in "$u128" "$url"; do
+                curl $PX -sL -m 12 -A "Mozilla/5.0" -o "$D/img_$cid.png" "$uu" </dev/null 2>/dev/null
+                if ! is_ph_file "$D/img_$cid.png" && lua /data/monitor/libmeta.lua imgcheck "$D/img_$cid.png" 800 >/dev/null 2>&1; then
+                  dl_ok=1; break
+                fi
+              done
+              if [ "$dl_ok" = "1" ]; then
+                mv -f "$D/img_$cid.png" "$ICONS/$cid.png"
+                isrc="yyb"
+                case "$url" in *play-lh*) isrc="play" ;; esac
+                printf '%s|%s\n' "$cid" "$isrc" > "$D/url/$cid.src"
+              fi
+              rm -f "$D/img_$cid.png"
+              ;;
+          esac
+        fi
+      ) &
+      pcount=$((pcount + 1))
+      [ $((pcount % 6)) -eq 0 ] && wait
+    done < "$D/idurl.tsv"
+    wait
+
+    # 没拿到商店直给图标的，调用精确包名 ifetch.sh（此时该行已在 CUSTOM 中，可查得到包名与名称）
+    fcount=0
+    while IFS="$(printf '\t')" read -r cid url; do
+      [ -z "$cid" ] && continue
+      if [ ! -f "$D/url/$cid.src" ]; then
+        (
+          /data/monitor/ifetch.sh "$cid" force >/dev/null 2>&1
+        ) &
+        fcount=$((fcount + 1))
+        [ $((fcount % 6)) -eq 0 ] && wait
+      fi
+    done < "$D/idurl.tsv"
+    wait
+
+    # 合并 icons_src.tsv（原子替换）
+    ls "$D/url"/*.src >/dev/null 2>&1 && cat "$D/url"/*.src > "$D/new_src.tsv" || : > "$D/new_src.tsv"
+    cat "$LSRC" "$D/new_src.tsv" > "$D/src_all.tsv"
+    awk -F'|' '$1!="" && $2!="" { if (!($1 in v)) ord[++n]=$1; v[$1]=$2 } END { for (i=1;i<=n;i++) print ord[i] "|" v[ord[i]] }' "$D/src_all.tsv" > "$D/src_final.tsv" && cat "$D/src_final.tsv" > "$LSRC"
+  fi
+
   n=$(awk -F'|' 'END{print NR}' "$APPS")
   m=$(awk -F'|' 'END{print NR}' "$CUSTOM")
-  have=$(awk -F'|' -v d="$ICONS" '$1!="" && !s[$1]++ { cmd="test -s \"" d "/" $1 ".png\""; if (system(cmd)==0) h++ } END{print h+0}' "$APPS" "$CUSTOM" 2>/dev/null)
-  printf '{"ok":true,"total":%s,"custom":%s,"have":%s}' "$n" "$m" "$have"
+  have=$(awk -F'|' '$1!="" && !s[$1]++' "$LSRC" | wc -l | tr -d ' ')
+  printf '{"ok":true,"total":%s,"custom":%s,"have":%s,"added":%s,"skipped":%s}' "$n" "$m" "${have:-0}" "$added" "$skipped"
   exit 0
 fi
 
 if [ "$action" = "search" ]; then
-  if [ "$src" = "yyb" ] || [ "$src" = "play" ]; then :; else printf '{"ok":false,"msg":"bad src"}'; exit 0; fi
   TMP=/tmp/aps.$$
+  rm -rf "$TMP" "$TMP.meta"
+  mkdir -p "$TMP" "$TMP.meta"
+  trap 'rm -rf "$TMP" "$TMP.meta"' EXIT INT TERM
+
   if [ "$src" = "yyb" ]; then
+    case "$list" in hot|top|new|kw) ;; *) list="hot" ;; esac
+    kwq=$(urldecode "$q" | cut -c1-200)
+    sh /data/monitor/yyb_sweep.sh "$list" "$kwq" "$LIMIT" 2>/dev/null | awk -F'\t' 'BEGIN{OFS="\t"} NF>=4 { print $1, $2, $3, $4 }' > "$TMP/rows.tsv"
+    emit_file "$TMP/rows.tsv" "yyb" "$LIMIT"
+    exit 0
+  fi
+
+  if [ "$src" = "play" ]; then
+    MPORT=$(awk -F'[:[:space:]]+' '/^[[:space:]]*mixed-port:/ {print $2; exit}' /data/ShellCrash/config.yaml 2>/dev/null)
+    case "$MPORT" in ''|*[!0-9]*) MPORT=7890 ;; esac
+    PROXY="-x http://127.0.0.1:$MPORT"
     kwq=$(urldecode "$q" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-    if [ "$list" = "hot" ] || { [ "$list" != "new" ] && [ -z "$kwq" ]; }; then
-      # 热门：popular + recommend 合并；关键词为空也走这里（空 q 只返回 6 条默认游戏）
-      curl -s -m 20 -A "Mozilla/5.0" "https://sj.qq.com/popular-app-list" -o "$TMP.a" 2>/dev/null
-      curl -s -m 20 -A "Mozilla/5.0" "https://sj.qq.com/recommend-list" -o "$TMP.b" 2>/dev/null
-      cat "$TMP.a" "$TMP.b" > "$TMP.html" 2>/dev/null
-      rm -f "$TMP.a" "$TMP.b"
+    PLIM=$LIMIT
+    [ "$PLIM" -gt 160 ] && PLIM=160
+    [ "$PLIM" -lt 20 ] && PLIM=20
+
+    i=0
+    if [ "$list" = "kw" ] && [ -n "$kwq" ]; then
+      kws=$(printf '%s' "$kwq" | tr '，、；;' '   ' | awk '{ n=0; for(i=1;i<=NF;i++) if(length($i)>0 && n<6) n++ ; for(i=1;i<=n;i++) print $i }')
+      for kw in $kws; do
+        i=$((i + 1))
+        curl $PROXY -sL -m 25 -A "Mozilla/5.0" -G --data-urlencode "q=$kw" -o "$TMP/p$i.html" "https://play.google.com/store/search?c=apps&hl=zh_CN&gl=CN" 2>/dev/null &
+        [ $((i % 4)) -eq 0 ] && wait
+      done
+      wait
     elif [ "$list" = "new" ]; then
-      curl -s -m 25 -A "Mozilla/5.0" "https://sj.qq.com/software/new" -o "$TMP.html" 2>/dev/null
+      curl $PROXY -sL -m 25 -A "Mozilla/5.0" -o "$TMP/p1.html" "https://play.google.com/store/apps?hl=zh_CN&gl=CN" &
+      curl $PROXY -sL -m 25 -A "Mozilla/5.0" -o "$TMP/p2.html" "https://play.google.com/store/apps/category/TOOLS?hl=zh_CN&gl=CN" &
+      curl $PROXY -sL -m 25 -A "Mozilla/5.0" -o "$TMP/p3.html" "https://play.google.com/store/apps/category/PRODUCTIVITY?hl=zh_CN&gl=CN" &
+      wait
     else
-      curl -s -m 25 -A "Mozilla/5.0" -G --data-urlencode "q=$kwq" "https://sj.qq.com/search" -o "$TMP.html" 2>/dev/null
+      curl $PROXY -sL -m 25 -A "Mozilla/5.0" -o "$TMP/p0.html" "https://play.google.com/store/apps?hl=zh_CN&gl=CN" &
+      j=0
+      for c in TOOLS GAME SOCIAL ENTERTAINMENT VIDEO_PLAYERS MUSIC_AND_AUDIO SHOPPING FINANCE PRODUCTIVITY COMMUNICATION; do
+        j=$((j + 1))
+        curl $PROXY -sL -m 25 -A "Mozilla/5.0" -o "$TMP/pc$j.html" "https://play.google.com/store/apps/category/$c?hl=zh_CN&gl=CN" &
+        [ $((j % 4)) -eq 0 ] && wait
+      done
+      wait
     fi
-    # 每个 app 对象拆成一行，逐行取 pkg/name/分类/标签/图标；分类交给 libmeta.lua mapcat（与应用详情页同一套分类器）
-    sed 's/},{/}\n{/g' "$TMP.html" 2>/dev/null | awk -v f1="$TMP.f1" -v f2="$TMP.f2" '
-      function fld(s, key,   p, v, q, pos, bs, z) {
-        p = index(s, "\"" key "\":\"")
-        if (p == 0) {
-          # 兼容 "is_game":"0" 之外可能的数字写法
-          p = index(s, "\"" key "\":")
-          if (p == 0) return ""
-          v = substr(s, p + length(key) + 3)
-          q = index(v, ",")
-          if (q == 0) q = index(v, "}")
-          return substr(v, 1, (q > 0 ? q - 1 : 12))
+    cat "$TMP"/*.html > "$TMP/all.html" 2>/dev/null
+    rm -f "$TMP"/*.html
+    grep -o 'id=[A-Za-z0-9_.]*' "$TMP/all.html" 2>/dev/null | sed 's/^id=//' \
+      | grep '^[A-Za-z][A-Za-z0-9_]*\.[A-Za-z0-9_.]*$' \
+      | awk '!seen[$1]++' | head -n "$PLIM" > "$TMP/pkgs.txt"
+    rm -f "$TMP/all.html"
+    if [ ! -s "$TMP/pkgs.txt" ]; then
+      printf '{"ok":false,"msg":"Play 未抓到应用列表（请检查 Clash 节点与代理连通性）"}'
+      exit 0
+    fi
+    n=0
+    for p in $(cat "$TMP/pkgs.txt"); do
+      (
+        m=$(timeout -t 22 /data/monitor/appmeta.sh "$p" 2>/dev/null)
+        [ -n "$m" ] && printf '%s\n' "$m" > "$TMP.meta/$p.tsv"
+      ) &
+      n=$((n + 1))
+      [ $((n % 10)) -eq 0 ] && wait
+    done
+    wait
+    awk -F'\t' -v md="$TMP.meta" '
+      NF >= 1 && $1 != "" {
+        f = md "/" $1 ".tsv"
+        while ((getline line < f) > 0) {
+          m = split(line, a, "\t")
+          if (m >= 4) printf "%s\t%s\t%s\t%s\n", a[1], a[2], a[4], a[3]
         }
-        v = substr(s, p + length(key) + 4)
-        pos = 1
-        while (pos <= length(v)) {
-          q = index(substr(v, pos), "\"")
-          if (q == 0) return ""
-          q = q + pos - 1
-          bs = 0; z = q - 1
-          while (z >= 1 && substr(v, z, 1) == "\\") { bs++; z-- }
-          if (bs % 2 == 0) return substr(v, 1, q - 1)
-          pos = q + 1
-        }
-        return ""
+        close(f)
       }
-      {
-        p = index($0, "\"pkg_name\":\"")
-        if (p == 0) next
-        rest = substr($0, p)
-        pkg = fld(rest, "pkg_name")
-        if (pkg == "") next
-        if (pkg == "com.tencent.android.qqdownloader") next
-        if (pkg ~ /^com\.tencent\.pcgame/ || pkg ~ /\.pcgame\./) next
-        if (seen[pkg]++) next
-        nm  = fld(rest, "name")
-        cl  = fld(rest, "cate_name_new")
-        ic  = fld(rest, "icon")
-        isg = fld(rest, "is_game")
-        tg  = fld(rest, "tags")
-        if (cl == "") cl = fld(rest, "tag_name")
-        print pkg "\t" nm "\t" ic >> f1
-        print isg "\t" cl "\t" tg "\t" nm "\t" pkg >> f2
-      }'
-    [ -f "$TMP.f2" ] && lua /data/monitor/libmeta.lua mapcat-batch < "$TMP.f2" > "$TMP.f3"
-    awk -F'\t' '
-      NR==FNR { if (FNR <= 60) { pk[FNR]=$1; nm[FNR]=$2; ic[FNR]=$3 } next }
-      FNR <= 60 { printf "%s|%s|%s|%s|yyb\n", pk[FNR], nm[FNR], $1, ic[FNR] }
-    ' "$TMP.f1" "$TMP.f3" 2>/dev/null | emit
-    rm -f "$TMP.html" "$TMP.f1" "$TMP.f2" "$TMP.f3"
+    ' "$TMP/pkgs.txt" > "$TMP/rows.tsv"
+    emit_file "$TMP/rows.tsv" "play" "$PLIM"
     exit 0
   fi
-  # play：从搜索结果拿到精确包名列表，再逐个包查详情元数据（并发 6，最多 24 个），保证名称/分类/图标全部对应本体
-  MPORT=$(awk -F'[:[:space:]]+' '/^[[:space:]]*mixed-port:/ {print $2; exit}' /data/ShellCrash/config.yaml 2>/dev/null)
-  case "$MPORT" in ''|*[!0-9]*) MPORT=7890 ;; esac
-  PROXY="-x http://127.0.0.1:$MPORT"
-  kwq=$(urldecode "$q" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-  if [ "$list" = "new" ] || [ -z "$kwq" ]; then
-    URL="https://play.google.com/store/apps?hl=zh_CN&gl=CN"
-    code=$(curl $PROXY -sL -m 30 -A "Mozilla/5.0" -o "$TMP.html" -w '%{http_code}' "$URL" 2>/dev/null)
-  else
-    code=$(curl $PROXY -sL -m 30 -A "Mozilla/5.0" -G --data-urlencode "q=$kwq" -o "$TMP.html" -w '%{http_code}' "https://play.google.com/store/search?c=apps&hl=zh_CN&gl=CN" 2>/dev/null)
-  fi
-  if [ "$code" != "200" ]; then
-    rm -f "$TMP.html"
-    printf '{"ok":false,"msg":"Play 不可达（HTTP %s），请检查 Clash 节点"}' "$code"
-    exit 0
-  fi
-  grep -o 'id=[A-Za-z0-9_.]*' "$TMP.html" 2>/dev/null | sed 's/^id=//' \
-    | grep '^[A-Za-z][A-Za-z0-9_]*\.[A-Za-z0-9_.]*$' \
-    | awk '!seen[$1]++' | head -24 > "$TMP.pkgs"
-  MDIR="$TMP.meta"
-  mkdir -p "$MDIR"
-  i=0
-  for p in $(cat "$TMP.pkgs"); do
-    (
-      m=$(/data/monitor/appmeta.sh "$p" 2>/dev/null)
-      [ -n "$m" ] && printf '%s\n' "$m" > "$MDIR/$p.tsv"
-    ) &
-    i=$((i + 1))
-    [ $((i % 6)) -eq 0 ] && wait
-  done
-  wait
-  awk -F'\t' 'NF>=4 { printf "%s|%s|%s|%s|play\n", $1, $2, $4, $3 }' "$MDIR"/*.tsv 2>/dev/null | emit
-  rm -rf "$TMP.html" "$TMP.pkgs" "$MDIR"
+
+  printf '{"ok":false,"msg":"bad src"}'
   exit 0
 fi
 

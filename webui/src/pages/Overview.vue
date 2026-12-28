@@ -6,6 +6,12 @@ import { cgiJson } from '../cgi'
 
 const HOST = location.hostname
 const ICON = 'http://' + HOST + ':9002/icons/'
+const iconErr = ref({})
+function iconUrlOf(a) {
+  const iid = (a && a.iconId) || (a && a.icon)
+  if (!iid || iid === true) return ''
+  return ICON + iid + '.png?v=' + ((a && a.iv) || '')
+}
 
 const sys = ref(null)
 const metrics = ref(null)
@@ -288,8 +294,8 @@ const visitAgg = computed(() => {
     const key = a ? 'a:' + a.id : 'd:' + host
     let e = agg.get(key)
     if (!e) {
-      const iconId = a ? (a.icon !== undefined && a.icon !== null ? a.icon : a.id) : ''
-      e = { key, app: a, name: a ? a.name : host, cat: a ? (a.cat || '其他') : '未归类域名', icon: !!iconId, iconId, bytes: 0, devs: {}, hosts: {}, last: 0 }
+      const iconId = a ? (a.icon || '') : ''
+      e = { key, app: a, name: a ? a.name : host, cat: a ? (a.cat || '其他') : '未归类域名', icon: !!iconId, iconId, iv: a ? (a.iv || '') : '', bytes: 0, devs: {}, hosts: {}, last: 0 }
       agg.set(key, e)
     }
     e.bytes += bytes
@@ -342,7 +348,7 @@ const dnsVisiting = computed(() => {
   }
   return Object.keys(hit).map(id => appIndex.value.apps.find(a => a.id === id)).filter(Boolean)
     .sort((a, b) => hit[b.id] - hit[a.id]).slice(0, 10)
-    .map(a => ({ ...a, key: 'a:' + a.id, icon: true, bytes: 0, devList: [], devCount: 0 }))
+    .map(a => ({ ...a, key: 'a:' + a.id, icon: !!a.icon, iconId: a.icon || '', bytes: 0, devList: [], devCount: 0 }))
 })
 const dnsUrls = computed(() => {
   const m = {}
@@ -599,7 +605,7 @@ onUnmounted(() => {
             :title="a.quic ? 'QUIC 加密流量（UDP/443，由连接表统计，无域名）' : (Object.keys(a.hosts || {}).join('、') + (a.devList && a.devList.length ? '\n访问设备：' + a.devList.join('、') : ''))">
             <div class="relative w-6 h-6 rounded bg-surface grid place-items-center text-[10px] text-faint border border-line shrink-0">
               {{ a.quic ? '🔒' : (a.name || '?').slice(0, 1) }}
-              <img v-if="a.icon && (a.iconId || (a.app && a.app.id) || a.id)" :src="ICON + (a.iconId || (a.app && a.app.id) || a.id) + '.png'" class="absolute inset-0 w-full h-full rounded object-contain bg-surface" @error="e => e.target.style.display = 'none'" />
+              <img v-if="a.icon && iconUrlOf(a) && !iconErr[iconUrlOf(a)]" :src="iconUrlOf(a)" class="absolute inset-0 w-full h-full rounded object-contain bg-surface" @error="iconErr[iconUrlOf(a)] = true" />
             </div>
             <span class="text-[12px]">{{ a.name }}</span>
             <span v-if="!a.app && !a.quic" class="text-[9px] text-faint border border-line rounded px-1">未归类</span>
