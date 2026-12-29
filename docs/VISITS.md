@@ -343,3 +343,9 @@ Clash 挂掉时 `/visits` 返回 `{"ok":false,"err":"clash-unavailable","rows":[
 - **favicon**（`device/www/cgi-bin/fav`）：按 eTLD 主域缓存到 U 盘 `panel/fav/<etld>.bin` + `.ct`（7 天）。`d` 是子域时先查 `.etld` 缓存；再按 HTTPS 直连 → Clash 代理 → 网页 `<link rel=icon/apple-touch-icon>` → HTTP 直连 → Google s2（经代理）的顺序尝试；失败记 `/tmp/fav_neg/<etld>` 15 分钟负缓存。前端 `apps.js` 的 `favUrl()` 已改为 `?d=<etld>`，同站子域共用一张图一份缓存。
 - **网站名**（`device/www/cgi-bin/sitename?d=<域名>&f=1`）：`sitetitle.lua` 解析 `<title>`，去掉站点分隔符后缀（` - ` / ` | ` / ` · ` / ` — ` 等，plain find 匹配多字节 UTF-8 分隔符），只接受合法 UTF-8（GBK 页面直接放弃，不出现乱码），截到 48 字符；缓存 U 盘 `panel/fav/<etld>.name` 7 天，失败负缓存 `/tmp/fav_neg/t_<etld>` 15 分钟。`f=1` 才联网抓，不带只读缓存。
 - **预热**（`icon_auto.sh` 第 2 段）：cron 每 10 分钟跑一次，从 `out.json` + 最近 7 天 sessions 提取 Top 域名归并 eTLD，调本地 `/cgi-bin/fav` 预热 24 个（`--full` 60 个），再给未归类（aid 为空）etld 调 `/cgi-bin/sitename?f=1` 预热 6 个标题（`--full` 24 个）。两个踩过的坑：① BusyBox ash 把 `trap cleanup EXIT` 继承给 `( ... ) &` 子 shell，子 shell 一退出就删掉 `$W`，后面的标题预热永远拿不到候选 → cleanup 里加 `[ "$$" = "$MAIN_PID" ] || return 0` 守卫，预热候选列表也先读进变量；② awk 里 `(aid_e[e] || "")` 在值为空时输出 `0` 而不是空串（`||` 返回布尔），导致 `$2 == ""` 永远匹配不到 → 直接写 `print e "\t" aid_e[e]`。
+
+### 10.5 IPv6 隐私地址归一（`ip6map.tsv`）与规则添加应用列表
+
+- 手机经常同时用 IPv4 和每几小时更换一次的 IPv6 隐私地址（如 `2408:...:a2cf:5d49`），连接/会话里两条都记却只有 IPv4 在「终端」页出现，导致「网站访问」的终端下拉比「终端」页多出幽灵 IPv6 终端、同一台手机被拆成两个终端。
+- `visit_collect.lua` 维护 `/data/monitor/visits/ip6map.tsv`（`ip6\terrip4\t上次时间`，有效 30 天）：tick 时从 `ip -6 neigh show` 的 `lladdr` + `/proc/net/arp` 学习「IPv6 → MAC 对应的 IPv4」；`visit_sites.lua` / `visit_sessions.lua` 在输出前统一映射 `ip6map.tsv`（包括已落盘的历史 IPv6 行，`byip` 不再出现 `2408:` 的终端）。邻居表里查不到 IPv6（表项过期/FAILED）时，把该 IPv6 手工加进 `ip6map.tsv` 一行的 `ip6`+IPv4+epoch 即可。
+- 规则添加 → 应用选项之前是 `apps.filter(...).slice(0, 200)` 只看前 200 个，且仅在 `apps` 为空时 `loadApps()` 一次；现在 `ruleAppList` 用全量 `apps`（支持按名称/分类/包名/域名搜索、默认前 300 个+「显示全部」按钮、`user_` 开头的用户新增/导入特征排最前），进入 tab 时强制 `loadApps()`，与特征库同源（特征库新增 APP 后切到规则添加即可见，无需重开页面）。

@@ -105,6 +105,52 @@ do
     pn:close()
   end
 end
+-- IPv6 隐私地址 → IPv4 设备的映射持久化（/data/monitor/visits/ip6map.tsv）
+-- 手机隐私 IPv6 地址会轮换、邻居项会变 FAILED；只在内存里临时查邻居表的话，
+-- 事后看历史会话 / 网站访问时同一台设备会拆成 IPv6 + IPv4 两个终端。这里把
+-- 邻居表确认过的映射和「同域名唯一 IPv4 设备」学到的映射落盘，读历史时也能归并。
+local IP6MAP = dir .. '/visits/ip6map.tsv'
+local ip6Dirty = false
+local ip6MapOrig = ''
+do
+  local s = readFile(IP6MAP)
+  if s then
+    ip6MapOrig = s
+    local now0 = os.time()
+    for line in s:gmatch('[^\n]+') do
+      local a, v4, ts = line:match('^([%x:]+)\t([%d%.]+)\t(%d+)$')
+      if a and v4 and (now0 - (tonumber(ts) or 0)) < 30 * 86400 then
+        ip6To4[a:lower()] = v4
+      end
+    end
+  end
+end
+local function saveIp6Map()
+  local now0 = os.time()
+  local pn = io.popen('ip -6 neigh show 2>/dev/null')
+  if pn then
+    for line in pn:lines() do
+      local a, dev, mac = line:match('^(%S+)%s+dev%s+(%S+)%s+lladdr%s+(%S+)')
+      if a and dev and mac and (dev == 'br-lan' or dev == 'br-miot' or dev:match('^br%-')) and not line:match('FAILED') and a:sub(1, 4) ~= 'fe80' then
+        local v4 = macTo4[mac:lower()]
+        if v4 then ip6To4[a:lower()] = v4 end
+      end
+    end
+    pn:close()
+  end
+  local lines, n = {}, 0
+  for a, v4 in pairs(ip6To4) do
+    n = n + 1
+    lines[#lines + 1] = a .. '\t' .. v4 .. '\t' .. now0
+  end
+  if n > 400 then return end
+  table.sort(lines)
+  local content = table.concat(lines, '\n') .. (n > 0 and '\n' or '')
+  if content ~= ip6MapOrig then
+    writeAtomic(IP6MAP, content)
+    ip6MapOrig = content
+  end
+end
 local function normClient(ip)
   if not ip or ip == '' then return '' end
   if ip:find(':', 1, true) then return ip6To4[ip:lower()] or ip end
@@ -568,6 +614,51 @@ do
     local todayStart = dayStart(now)
     local todayKey = os.date('%Y%m%d', now)
     local GRACE = 180
+    -- 读入上一轮活跃表
+    local active = {}
+    local as = readFile(SESS_D .. '/active.tsv')
+    if as then
+      for line in as:gmatch('[^\n]+') do
+        local ip, host, aid, s, l = line:match('^([^\t]+)\t([^\t]+)\t([^\t]*)\t(%d+)\t(%d+)$')
+        if ip then
+          local nip = normClient(ip)
+          active[nip .. '\t' .. host] = { ip = nip, host = host, aid = aid, start = tonumber(s), last = tonumber(l) }
+        end
+      end
+    end
+    -- 学习：未归一的 IPv6 客户端，若它的域名在活跃会话/本轮流量里只属于某一台 IPv4 终端，就绑定到该终端
+    local hostV4 = {}
+    local function addV4(host, v4)
+      if not host or host == '' or v4:find(':', 1, true) then return end
+      local t = hostV4[host]
+      if not t then t = {}; hostV4[host] = t end
+      t[v4] = true
+    end
+    for _, v in pairs(active) do addV4(v.host, v.ip) end
+    for _, e in pairs(addAgg) do
+      if e.host and e.host ~= '' and not e.unk and (now - e.last) <= WIN
+         and not lm.is_bg(ctx, e.host) then
+        local sip = normClient(e.src or '')
+        addV4(e.host:lower(), sip)
+      end
+    end
+    for _, e in pairs(addAgg) do
+      if e.host and e.host ~= '' and not e.unk and (now - e.last) <= WIN
+         and not lm.is_bg(ctx, e.host) then
+        local sip = tostring(e.src or ''):lower()
+        if sip:find(':', 1, true) and not ip6To4[sip] then
+          local t = hostV4[e.host:lower()]
+          if t then
+            local cand, cnt = nil, 0
+            for v4 in pairs(t) do cnt = cnt + 1; cand = v4 end
+            if cnt == 1 and cand then
+              ip6To4[sip] = cand
+              ip6Dirty = true
+            end
+          end
+        end
+      end
+    end
     -- 本轮活跃会话（只看前景真实域名，后台心跳域名不算）
     local seen = {}
     for k, e in pairs(addAgg) do
@@ -575,16 +666,8 @@ do
          and not lm.is_bg(ctx, e.host) then
         local host = e.host:lower()
         local aid = lm.match_host(ctx, host) or e.aid or ''
-        seen[e.src .. '\t' .. host] = { ip = e.src, host = host, aid = aid }
-      end
-    end
-    -- 读入上一轮活跃表
-    local active = {}
-    local as = readFile(SESS_D .. '/active.tsv')
-    if as then
-      for line in as:gmatch('[^\n]+') do
-        local ip, host, aid, s, l = line:match('^([^\t]+)\t([^\t]+)\t([^\t]*)\t(%d+)\t(%d+)$')
-        if ip then active[ip .. '\t' .. host] = { ip = ip, host = host, aid = aid, start = tonumber(s), last = tonumber(l) } end
+        local sip = normClient(e.src or '')
+        seen[sip .. '\t' .. host] = { ip = sip, host = host, aid = aid }
       end
     end
     local closing = {}   -- dayKey -> { 行, ... }
@@ -626,6 +709,7 @@ do
       al[#al + 1] = v.ip .. '\t' .. v.host .. '\t' .. (v.aid or '') .. '\t' .. v.start .. '\t' .. v.last
     end
     writeAtomic(SESS_D .. '/active.tsv', table.concat(al, '\n') .. (#al > 0 and '\n' or ''))
+    saveIp6Map()
     -- 每小时一次：删除 7 天前的历史文件；单文件过大截断保留最后 3000 行
     if os.date('%M', now) == '00' then
       local cutoff = os.date('%Y%m%d', now - 6 * 86400)

@@ -6,6 +6,18 @@
 local ip = arg[1] or ''
 local SD = '/data/monitor/visits/sessions'
 local now = os.time()
+-- IPv6 隐私地址 → IPv4 设备的持久映射（visit_collect.lua 维护）
+local ip6map = {}
+do
+  local mf = io.open('/data/monitor/visits/ip6map.tsv', 'rb')
+  if mf then
+    for line in mf:lines() do
+      local a, v4 = line:match('^([%x:]+)\t([%d%.]+)\t%d+$')
+      if a and v4 then ip6map[a:lower()] = v4 end
+    end
+    mf:close()
+  end
+end
 
 local function readFile(p)
   local f = io.open(p, 'rb')
@@ -40,7 +52,7 @@ for i = 6, 0, -1 do days[#days + 1] = os.date('%Y%m%d', now - i * 86400) end
 
 local out = {}
 local function add(vip, host, aid, s, e, active)
-  if vip == ip then
+  if (ip6map[tostring(vip):lower()] or vip) == ip then
     out[#out + 1] = { host = host, aid = aid or '', s = tonumber(s) or 0, e = tonumber(e) or 0, a = active }
   end
 end

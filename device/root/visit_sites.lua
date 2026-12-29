@@ -7,9 +7,21 @@
 --         sites:[[host, aid, count, first, last, active, bytes, ipsCsv]],
 --         byip:[[ip, host, aid, count, first, last, active, bytes]] }  -- 按终端的访问记录
 local ipFilter = arg[1] or ''
-if ipFilter ~= '' and not ipFilter:match('^%d+%.%d+%.%d+%.%d+$') then ipFilter = '' end
+if ipFilter ~= '' and not ipFilter:match('^[%x:%.]+$') then ipFilter = '' end
 local SD = '/data/monitor/visits/sessions'
 local now = os.time()
+-- IPv6 隐私地址 → IPv4 设备的持久映射（visit_collect.lua 维护）：同一台设备的历史会话按 IPv4 归并
+local ip6map = {}
+do
+  local mf = io.open('/data/monitor/visits/ip6map.tsv', 'rb')
+  if mf then
+    for line in mf:lines() do
+      local a, v4 = line:match('^([%x:]+)\t([%d%.]+)\t%d+$')
+      if a and v4 then ip6map[a:lower()] = v4 end
+    end
+    mf:close()
+  end
+end
 
 local function jstr(s)
   if s == nil then return '""' end
@@ -33,6 +45,7 @@ for _, day in ipairs(days) do pend[#pend + 1] = { day = day, active = false } en
 local function addRow(vip, host, aid, s, e, active, srcTs)
   if not host or host == '' then return end
   if vip == nil or vip == '' then return end
+  vip = ip6map[tostring(vip):lower()] or vip
   if ipFilter ~= '' and vip ~= ipFilter then return end
   host = host:lower()
   local a = agg[host]
@@ -100,6 +113,7 @@ if okc then
           local b = tonumber(r[3]) or 0
           if h ~= '' and agg[h] then agg[h].bytes = (agg[h].bytes or 0) + b end
           local src = tostring(r[1] or '')
+          src = ip6map[src:lower()] or src
           if h ~= '' and b > 0 and src:match('^%d+%.%d+%.%d+%.%d+$') then
             local p = ipagg[src .. '\t' .. h]
             if p then p.bytes = (p.bytes or 0) + b end

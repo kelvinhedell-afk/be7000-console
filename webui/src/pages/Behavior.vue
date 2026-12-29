@@ -18,6 +18,8 @@ const flow = ref(null)
 const policies = ref([])
 const apps = ref([])
 const appQuery = ref('')
+const ruleAppQuery = ref('')
+const ruleAppShowAll = ref(false)
 const saving = ref(false)
 const toast = ref('')
 const form = ref({ name: '', type: 'block', users: [], apps: [], sites: '', start: '00:00', end: '23:59', days: [] })
@@ -1321,6 +1323,20 @@ const cats = computed(() => {
     return (ix < 0 ? 99 : ix) - (iy < 0 ? 99 : iy) || x.localeCompare(y, 'zh')
   }).map(k => ({ name: k, list: map[k] }))
 })
+// 规则添加页签的应用选择：与特征库同一份 apps（全量，不截断 200 个）；user_ 开头的新增/导入特征排最前
+const ruleAppList = computed(() => {
+  const q = ruleAppQuery.value.trim().toLowerCase()
+  const list = apps.value.filter(a => {
+    if (!q) return true
+    return (a.name || '').toLowerCase().includes(q) || (a.cat || '').toLowerCase().includes(q)
+      || (a.pkg || '').toLowerCase().includes(q)
+      || (a.domains || []).some(d => String(d).toLowerCase().includes(q))
+  })
+  const rank = x => ((x.id || '').indexOf('user_') === 0 ? 0 : 1)
+  return list.slice().sort((a, b) => rank(a) - rank(b))
+})
+const ruleAppNew = computed(() => ruleAppList.value.filter(a => (a.id || '').indexOf('user_') === 0).length)
+const ruleAppShown = computed(() => (ruleAppShowAll.value || ruleAppQuery.value.trim()) ? ruleAppList.value : ruleAppList.value.slice(0, 300))
 
 async function toggleBlock(c) {
   const act = c.blocked ? 'unblock' : 'block'
@@ -1621,7 +1637,7 @@ watch(tab, v => {
     if (!appsIdx.value.length) loadApps()
     loadDeviceApps(); loadRemarks()
   }
-  if (v === 'rules') { if (!policies.value.length) loadPolicies(); if (!apps.value.length) loadApps() }
+  if (v === 'rules') { if (!policies.value.length) loadPolicies(); loadApps(); loadClients() }
   if (v === 'sites') { if (!appsIdx.value.length) loadApps(); loadSites() }
   if (v === 'apps') { if (!apps.value.length) loadApps(); if (!iconStatus.value) loadIconStatus() }
 })
@@ -2327,13 +2343,19 @@ watch(tab, v => {
             </div>
           </div>
           <div>
-            <div class="label mb-2">应用（可多选）</div>
-            <input v-model="appQuery" class="input w-full mb-2" placeholder="搜索应用" />
+            <div class="label mb-2">应用（可多选，共 {{ apps.length }} 个特征）</div>
+            <input v-model="ruleAppQuery" class="input w-full mb-2" placeholder="搜索应用 / 分类 / 包名 / 域名" />
             <div class="max-h-[150px] overflow-auto rounded-lg border border-line p-2 grid grid-cols-2 gap-1">
-              <label v-for="a in apps.filter(x => !appQuery.trim() || x.name.includes(appQuery.trim())).slice(0, 200)" :key="a.id" class="flex items-center gap-2 text-[12px] px-1 py-0.5 hover:bg-raised/60 rounded">
+              <label v-for="a in ruleAppShown" :key="a.id" class="flex items-center gap-2 text-[12px] px-1 py-0.5 hover:bg-raised/60 rounded">
                 <input type="checkbox" v-model="form.apps" :value="a.id" />
-                <span class="truncate">{{ a.name }}</span>
+                <span class="truncate" :title="a.name + (a.cat ? ' · ' + a.cat : '')">{{ a.name }}</span>
+                <span class="text-[10px] text-faint shrink-0">{{ a.cat }}</span>
               </label>
+              <div v-if="!ruleAppShown.length" class="text-[12px] text-faint col-span-2">没有匹配的应用</div>
+            </div>
+            <div class="flex items-center gap-2 mt-1 flex-wrap">
+              <span class="text-[11px] text-faint">匹配 {{ ruleAppList.length }} 个{{ ruleAppNew ? '，其中用户新增/导入 ' + ruleAppNew + ' 个（排最前）' : '' }}{{ (ruleAppShowAll || ruleAppQuery.trim()) ? '' : '，先显示前 300 个' }}</span>
+              <button v-if="!ruleAppShowAll && !ruleAppQuery.trim() && ruleAppList.length > 300" class="btn h-6 px-2 text-[11px]" @click="ruleAppShowAll = true">显示全部 {{ ruleAppList.length }} 个</button>
             </div>
           </div>
         </div>
