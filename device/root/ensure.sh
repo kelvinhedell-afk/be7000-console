@@ -138,10 +138,12 @@ if [ -f "$V2/index.html" ]; then
 fi
 
 if "$D" ps --format '{{.Names}}' 2>/dev/null | grep -qx adguardhome; then
-    iptables -t nat -C PREROUTING -s 192.168.31.0/24 -p udp --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null || \
-        iptables -t nat -I PREROUTING 1 -s 192.168.31.0/24 -p udp --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null
-    iptables -t nat -C PREROUTING -s 192.168.31.0/24 -p tcp --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null || \
-        iptables -t nat -I PREROUTING 1 -s 192.168.31.0/24 -p tcp --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null
+    # 必须排在 shellcrash_dns 之前（-C 只检查存在、不检查位置；ShellCrash 重启会把自身规则插到最前，
+    # 旧规则被挤到后面后 AdGuard 收不到查询，上网记录就会"停止更新"）。每次都删掉重插到最前。
+    while iptables -t nat -D PREROUTING -s 192.168.31.0/24 -p udp --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null; do :; done
+    while iptables -t nat -D PREROUTING -s 192.168.31.0/24 -p tcp --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null; do :; done
+    iptables -t nat -I PREROUTING 1 -s 192.168.31.0/24 -p udp --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null
+    iptables -t nat -I PREROUTING 1 -s 192.168.31.0/24 -p tcp --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null
 else
     while iptables -t nat -D PREROUTING -s 192.168.31.0/24 -p udp --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null; do :; done
     while iptables -t nat -D PREROUTING -s 192.168.31.0/24 -p tcp --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null; do :; done

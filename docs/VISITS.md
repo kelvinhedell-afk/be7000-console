@@ -368,3 +368,30 @@ Clash 挂掉时 `/visits` 返回 `{"ok":false,"err":"clash-unavailable","rows":[
 - `fav` CGI 不再前台等网络：拉起后台抓取（`FAV_BG=1`）后立即返回 404，下次访问命中缓存；curl 超时缩短到 `-m 2/3`；
 - `sitename` 新增批量只读接口 `?list=a.com,b.com`（一次请求取回整页网站名，≤300 个）；
 - 实测（headless Chrome，1440×1000，内网）：概览首屏 **204 ms** 出全量数据（原 ~1 s），13 个页面切换无 JS 错误；整轮请求数 125 → 82。
+
+## 12 上网记录停止与实时刷新（2026-12-30）
+
+### 12.1 记录冻结的根因：53→5353 规则被 Clash 挤到后面
+
+`ensure.sh` 原先对 AdGuard 的 DNS 重定向只用 `iptables -t nat -C` 判断**存在**，不判断**位置**。
+ShellCrash 启动时会在 `PREROUTING` 插入 `shellcrash_dns`（`udp/tcp 53 → REDIRECT 1053`），排到 AdGuard 前面，
+局域网 DNS 全被 Clash 截走，AdGuard 收不到查询，`/cgi-bin/activity` 自然停在最后一刻。
+
+修法：`ensure.sh` 在 AdGuard 运行时先逐条 `iptables -t nat -D PREROUTING -s <LAN>/24 -p tcp|udp --dport 53 -j REDIRECT --to-ports 5353`
+清掉旧副本，再 `-I PREROUTING 1` 插到最前；`ensure.sh` 由 cron `*/10` 守护，ShellCrash 重排后最多 10 分钟自动恢复。
+验证：`iptables -t nat -S PREROUTING | head -3` 前两条即上述 tcp/udp 重定向；从局域网解析一个随机域名，再查
+`http://127.0.0.1:3000/control/querylog?limit=1`（凭据 `/data/monitor/agh.auth`）应立刻见到该域名。
+
+### 12.2 实时刷新
+
+前端（`Behavior.vue` 上网记录页签）：
+
+- 「实时刷新：开/关」默认开，状态存 `localStorage['beh_audit_auto']`；旁边显示「更新于 HH:MM:SS」。
+- 仅当页面可见（`!document.hidden`）且当前页签是「上网记录」时，每 5 秒拉一次 `/cgi-bin/activity?limit=100`；
+  返回按 key 去重插入最前；若这次拿满 100 条，改拉 `limit=400` 全量刷新（防止漏记录）。
+- 关闭开关、切走页签、页面隐藏（`onDeactivated`/隐藏）都会停掉轮询；手动「查询」仍是一次 `limit=400`。
+- 时间显示：AdGuard querylog 返回的是 UTC（`...Z`），前端统一用 `new Date()` 转成本地时区显示（表头「时间（本地）」）。
+
+实测开销（设备上）：`/activity?limit=80` 响应 ~40 KB、~0.35 s；`limit=400` ~195 KB、~0.37 s；
+AdGuard 每次 querylog 请求固定约 15 jiffies（~0.15 s 单核，limit=1 也是 15），空闲 5 秒增量为 0；鉴权检查 2.8 ms。
+按 5 秒轮询折算约 3% 单核（4 核 ≈ 0.75%），10 秒则约 1.5% 单核。

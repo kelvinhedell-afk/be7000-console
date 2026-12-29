@@ -13,6 +13,12 @@ const samples = ref([])
 const metrics = ref(null)
 const rows = ref([])
 const auditPage = ref(1)
+// 上网记录实时刷新：仅本页可见时每 5 秒增量拉新增（limit=100），命中上限再补拉全量
+const auditAuto = ref(auditAutoOn())
+const auditUpdated = ref(0)
+const auditAppliedIp = ref('')
+const auditAppliedQ = ref('')
+let auditBusy = false
 const hideBg = ref(true) // 上网记录默认隐藏后台探测（系统心跳/DDNS/IP 探测）
 const flow = ref(null)
 const policies = ref([])
@@ -389,7 +395,15 @@ async function loadDevNames() {
   try { const d = await qcg('/devnames', 10000); if (d && d.devices) devNames.value = d.devices } catch (e) { }
 }
 function isBlocked(e) { return (e.reason || '').indexOf('Filtered') === 0 || (e.rules && e.rules.length > 0) }
-function clock(t) { return (t || '').replace('T', ' ').slice(0, 19) }
+function clock(t) {
+  // AdGuard 返回 UTC 时间（带 Z 与纳秒小数）；转成浏览器本地时间显示
+  if (!t) return ''
+  const s = String(t).replace(/(\.\d{3})\d+/, '$1')
+  const d = new Date(s)
+  if (isNaN(d.getTime())) return s.replace('T', ' ').slice(0, 19)
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
 
 async function loadClients() {
   if (!begin('clients')) return
@@ -420,18 +434,58 @@ async function loadMetrics() {
   } catch (e) { } finally { end('metrics') }
 }
 
+function auditUrl(limit) {
+  let url = '/activity?limit=' + limit
+  if (auditAppliedIp.value) url += '&ip=' + encodeURIComponent(auditAppliedIp.value)
+  if (auditAppliedQ.value) url += '&q=' + encodeURIComponent(auditAppliedQ.value)
+  return url
+}
+function auditKey(e) {
+  return (e.time || '') + '|' + (e.client || '') + '|' + ((e.question && e.question.name) || '') + '|' + ((e.question && e.question.type) || '')
+}
 async function loadAudit() {
   auditPage.value = 1
   loadingRows.value = true
   error.value = ''
+  auditAppliedIp.value = fIp.value
+  auditAppliedQ.value = fQ.value
+  auditBusy = true
   try {
-    let url = '/activity?limit=400'
-    if (fIp.value) url += '&ip=' + encodeURIComponent(fIp.value)
-    if (fQ.value) url += '&q=' + encodeURIComponent(fQ.value)
-    const d = await qcg(url)
+    const d = await qcg(auditUrl(400))
     rows.value = (d && d.data) || []
-  } catch (e) { error.value = e.message } finally { loadingRows.value = false }
+    auditUpdated.value = Date.now()
+  } catch (e) { error.value = e.message } finally { loadingRows.value = false; auditBusy = false }
 }
+function auditAutoOn() {
+  try { return localStorage.getItem('beh_audit_auto') !== '0' } catch (e) { return true }
+}
+function toggleAuditAuto() {
+  auditAuto.value = !auditAuto.value
+  try { localStorage.setItem('beh_audit_auto', auditAuto.value ? '1' : '0') } catch (e) { }
+  if (auditAuto.value) pollAudit()
+}
+async function pollAudit() {
+  if (!auditAuto.value || auditBusy || loadingRows.value || document.hidden || tab.value !== 'audit') return
+  auditBusy = true
+  try {
+    const d = await qcg(auditUrl(100))
+    let got = (d && d.data) || []
+    auditUpdated.value = Date.now()
+    if (got.length >= 100) {
+      // 5 秒内新增超过 100 条：拉一次全量，避免漏记录
+      const full = await qcg(auditUrl(400))
+      got = (full && full.data) || got
+      rows.value = got
+      return
+    }
+    if (!got.length) return
+    const known = new Set(rows.value.map(auditKey))
+    const fresh = got.filter(e => !known.has(auditKey(e)))
+    if (!fresh.length) return
+    rows.value = fresh.concat(rows.value).slice(0, 400)
+  } catch (e) { /* 静默：轮询失败不打断正在看的记录 */ } finally { auditBusy = false }
+}
+const auditUpdatedText = computed(() => auditUpdated.value ? new Date(auditUpdated.value).toTimeString().slice(0, 8) : '')
 
 async function loadFlow() {
   try { flow.value = await qcg('/flow', 30000); error.value = '' } catch (e) { error.value = '流量数据加载失败：' + e.message }
@@ -1592,6 +1646,7 @@ function startTimers() {
   }, 5000))
   timers.push(setInterval(() => { if (!document.hidden && tab.value === 'devices') loadDeviceApps() }, 60000))
   timers.push(setInterval(() => { if (!document.hidden && tab.value === 'sites') loadSites() }, 60000))
+  timers.push(setInterval(pollAudit, 5000))
 }
 
 function stopTimers() {
@@ -1609,6 +1664,7 @@ function onVisible() {
   if (tab.value === 'board') loadBoardExtra()
   if (tab.value === 'devices') loadQos()
   if (tab.value === 'sites') loadSites()
+  if (tab.value === 'audit') pollAudit()
 }
 
 onMounted(() => {
@@ -1641,7 +1697,7 @@ watch(tab, v => {
   // 离开看板后丢掉排队的 metrics，别让 1 秒轮询把后面的大 CGI 挤超时
   if (v !== 'board') dropPending(k => k.indexOf('/metrics') === 0)
   if (v === 'board') { loadMetrics(); loadBoardExtra(); loadClients() }
-  if (v === 'audit' && !rows.value.length) loadAudit()
+  if (v === 'audit') { if (!rows.value.length) loadAudit(); else pollAudit() }
   if (v === 'flow') { if (!flow.value) loadFlow(); if (!wan.value) loadWan() }
   if (v === 'devices') {
     if (!appsIdx.value.length) loadApps()
@@ -2282,6 +2338,8 @@ watch(tab, v => {
           <option value="allowed">仅放行</option>
         </select>
         <button class="btn" @click="loadAudit">{{ loadingRows ? '查询中…' : '查询' }}</button>
+        <button class="btn" :class="auditAuto ? 'text-ok' : ''" :title="auditAuto ? '每 5 秒自动拉取新增记录（仅本页可见时）' : '点此恢复实时刷新'" @click="toggleAuditAuto">{{ auditAuto ? '实时刷新：开' : '实时刷新：关' }}</button>
+        <span v-if="auditUpdatedText" class="text-[11px] text-faint">更新于 {{ auditUpdatedText }}</span>
         <button class="btn" :class="hideBg ? '' : 'text-signal'" @click="hideBg = !hideBg">
           {{ hideBg ? '已隐藏后台探测' : '显示后台探测' }}
         </button>
@@ -2289,7 +2347,7 @@ watch(tab, v => {
       </div>
       <div class="card overflow-hidden">
         <table class="w-full">
-          <thead><tr><th class="th">时间</th><th class="th">设备</th><th class="th">域名</th><th class="th">应用</th><th class="th">结果</th></tr></thead>
+          <thead><tr><th class="th" title="已转换为浏览器本地时间">时间（本地）</th><th class="th">设备</th><th class="th">域名</th><th class="th">应用</th><th class="th">结果</th></tr></thead>
           <tbody>
             <tr v-for="(e, i) in pagedAudit" :key="i" class="hover:bg-raised/60">
               <td class="td text-muted font-mono text-[12px]">{{ clock(e.time) }}</td>
