@@ -40,7 +40,10 @@ fi
 
 W=/tmp/iauto.$$
 rm -rf "$W"; mkdir -p "$W"
-cleanup() { rm -rf "$W"; rmdir "$LOCK" 2>/dev/null || true; }
+# 注意：BusyBox ash 会把 EXIT trap 继承给子 shell 与 $(...)；这里只用父 shell 的 $$ 才清理，
+# 否则预热循环里 ( curl ... ) & 的子 shell 一退出就把 $W 删掉，后面的「网站名预热」拿不到候选（空列表）。
+MAIN_PID=$$
+cleanup() { [ "$$" = "$MAIN_PID" ] || return 0; rm -rf "$W"; rmdir "$LOCK" 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
 
 MODE=${1:-auto}
@@ -157,10 +160,12 @@ if [ "$MODE" = "--full" ]; then
   mv -f "$PROGF.tmp" "$PROGF" 2>/dev/null || true
 fi
 
-# 2) 网站/域名 favicon 预热：从 /tmp/visits/out.json 取最近真实访问的高频非后台域名
-#    调用本地 127.0.0.1:9002/cgi-bin/fav 让 uhttpd 自己的 CGI 抓取并原子写缓存，天然复用单域锁，零重复下载
+# 2) 网站/域名 favicon 与网站名预热：从 /tmp/visits/out.json 与最近 7 天会话 sessions/*.tsv
+#    提取域名（归并成 etld 主域去重），调用本地 127.0.0.1:9002/cgi-bin/fav、/cgi-bin/sitename
+#    让 uhttpd 自己的 CGI 抓取并原子写缓存，天然复用单域锁，零重复下载；「网站访问」页打开即秒出图标与网站名
 OUTJ=/tmp/visits/out.json
-if [ -s "$OUTJ" ] && [ -x "$MON/libmeta.lua" ]; then
+SD=/data/monitor/visits/sessions
+if [ -f "$MON/libmeta.lua" ]; then
   # 用 Lua 抽取 top 域名：过滤纯 IP、.local、后台探测域、已在 cards 有图标的包域名（未分类/网站域优先，已分类网站也顺带预热不冲突）
   OUTJ="$OUTJ" OUT_TSV="$W/dom.tsv" MON="$MON" lua - <<'LUA'
 local ok, cjson = pcall(require, 'cjson')
@@ -196,10 +201,19 @@ if out then
   out:close()
 end
 LUA
+  # 合并最近 7 天会话的主机（页面没打开过也能预热），归并成 etld 主域去重（每行 host \t aid）
+  for f in "$SD"/*.tsv; do [ -f "$f" ] && awk -F'\t' '{if ($2 != "") print $2 "\t" $3}' "$f"; done > "$W/sess.dom" 2>/dev/null
+  cat "$W/dom.tsv" "$W/sess.dom" 2>/dev/null | awk -F'\t' '
+    BEGIN { split("com.cn net.cn org.cn gov.cn edu.cn ac.cn com.hk com.tw com.mo co.uk co.jp co.kr com.au com.sg com.br co.nz com.my com.vn co.in", L, " "); for (i in L) two[L[i]] = 1 }
+    function etld(h, p, n) { n = split(h, p, "."); if (n >= 3 && ((p[n-1] "." p[n]) in two)) return p[n-2] "." p[n-1] "." p[n]; if (n >= 2) return p[n-1] "." p[n]; return h }
+    { h = tolower($1); a = $2; if (h == "" || h !~ /\.[a-z]/ || h ~ /^[0-9.]+$/) next; if (a != "") aid[h] = a; all[h] = 1 }
+    END { for (h in all) { e = etld(h); if (aid[h] != "" && !(e in aid_e)) aid_e[e] = aid[h]; eall[e] = 1 } for (e in eall) print e "\t" aid_e[e] }
+  ' | sort > "$W/dom_etld.tsv"
+  [ -s "$W/dom_etld.tsv" ] || cp "$W/dom.tsv" "$W/dom_etld.tsv" 2>/dev/null
   # 用 apps_list 结果检查已有图标的 App id（避免给有图标的微信等白抓 favicon）
   MON_DIR="$MON" lua "$MON/apps_list.lua" 2>/dev/null > "$W/appsj.json"
   if [ -s "$W/appsj.json" ]; then
-    WAPPS="$W/appsj.json" IN="$W/dom.tsv" OUT="$W/favtodo.txt" lua - <<'LUA'
+    WAPPS="$W/appsj.json" IN="$W/dom_etld.tsv" OUT="$W/favtodo.txt" lua - <<'LUA'
 local ok, cjson = pcall(require, 'cjson')
 local hasicon = {}
 if ok then
@@ -228,7 +242,7 @@ if f and out then
 end
 LUA
   else
-    cut -f1 "$W/dom.tsv" 2>/dev/null | head -n 80 > "$W/favtodo.txt"
+    cut -f1 "$W/dom_etld.tsv" 2>/dev/null | head -n 80 > "$W/favtodo.txt"
   fi
 
   # 单遍 shell 过滤已有正缓存/新鲜负缓存，取前 FAV_BATCH 个并发触发本地 fav CGI
@@ -248,6 +262,27 @@ LUA
       curl -s -o /dev/null -m 20 "http://127.0.0.1:9002/cgi-bin/fav?d=$dom" 2>/dev/null || true
     ) &
     [ $((nf % 6)) -eq 0 ] && wait
+  done
+  wait
+
+  # 3) 网站名预热：给未归类（aid 为空）的 etld 抓网页 <title>（缓存 7 天、失败负缓存 15 分钟）
+  if [ "$MODE" = "--full" ]; then TB_TITLE=24; else TB_TITLE=6; fi
+  nt=0
+  title_cand=$(awk -F'\t' '$2 == "" {print $1}' "$W/dom_etld.tsv" 2>/dev/null)
+  for dom in $title_cand; do
+    [ $nt -ge "$TB_TITLE" ] && break
+    case "$dom" in ''|*[!a-z0-9.-]*) continue ;; esac
+    if [ -s "/data/monitor/www/fav/$dom.name" ]; then continue; fi
+    if [ -f "/tmp/fav_neg/t_$dom" ]; then
+      tnt=$(date -r "/tmp/fav_neg/t_$dom" +%s 2>/dev/null || echo 0)
+      tnn=$(date +%s)
+      if [ "$tnt" -gt 0 ] && [ $((tnn - tnt)) -lt 900 ]; then continue; fi
+    fi
+    nt=$((nt + 1))
+    (
+      curl -s -o /dev/null -m 40 "http://127.0.0.1:9002/cgi-bin/sitename?d=$dom&f=1" 2>/dev/null || true
+    ) &
+    [ $((nt % 4)) -eq 0 ] && wait
   done
   wait
 fi

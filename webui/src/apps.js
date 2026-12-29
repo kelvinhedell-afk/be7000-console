@@ -67,7 +67,8 @@ export function favUrl(host) {
   if (!h || h.indexOf('.') < 0 || h.indexOf(':') >= 0 || /[^a-z0-9.-]/.test(h)) return ''
   if (/^[0-9.]+$/.test(h)) return '' // 纯 IP 不抓 favicon
   const hname = (typeof location !== 'undefined' && location.hostname) ? location.hostname : '192.168.31.1'
-  return 'http://' + hname + ':9002/cgi-bin/fav?d=' + encodeURIComponent(h)
+  // 统一按主域（etld）请求：同站子域共用一张图标与一份缓存，cap=etld 让后端直接命中 / 落盘 etld 缓存
+  return 'http://' + hname + ':9002/cgi-bin/fav?d=' + encodeURIComponent(etld(h))
 }
 
 function cleanDom(d) {

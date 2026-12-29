@@ -316,10 +316,14 @@ Clash 挂掉时 `/visits` 返回 `{"ok":false,"err":"clash-unavailable","rows":[
 
 ### 10.1 「网站访问」页签（新建子模块）
 
-- 入口：行为管理 → 网站访问。接口 `GET /cgi-bin/sites?ip=<可选>&k=<token>`，数据来自 `/data/monitor/visits/sessions/*.tsv`（最近 7 天，见第 9 节），按域名聚合：
-  `host` / `aid`（libmatch 归属）/ `count`（出现天数+会话次数）/ `first`·`last` 时间戳 / `active`（180 s 内还在访问）/ `today`（今日流量）/ `ips`（访问过的终端）。
-- 归属显示：`apps.js` 按 `libmatch.lua` 同源的 `app_domains.tsv` 规则识别应用；未归类域名显示首字圆标 + `favicon` 缓存（`device/root/favicon` 7 天缓存，`?v=` 版本防浏览器旧图）。
-- 页面：顶部终端下拉（全部终端 / 某一台）+ 搜索（域名或应用名）；表格列：网站 / 域名、归属、访问次数、首次访问、最近访问、状态（正在访问 / 已结束）、今日流量、访问终端（每个终端一个可点按钮，跳到该终端详情）。每 30 s 自动刷新。
+- 入口：行为管理 → 网站访问。接口 `GET /cgi-bin/sites?ip=<可选>&k=<token>`，数据来自 `/data/monitor/visits/sessions/*.tsv`（最近 7 天，见第 9 节），输出两份数据：
+  - `sites`：按域名聚合 `host` / `aid`（libmatch 归属）/ `count` / `first`·`last` 时间戳 / `active`（180 s 内还在访问）/ `today`（今日流量）/ `ips`（访问过的终端）；
+  - `byip`：按「终端 × 域名」聚合 `[ip, host, aid, count, first, last, active, bytes]`（上限 4000 条）。
+- 页面顶部分「按终端 / 按网站」两种视图 + 终端下拉 + 搜索（终端 / 网站 / 域名 / 应用），每 30 s 自动刷新：
+  - **按终端**（默认）：每台联网终端一张卡片，列出它最近 7 天访问过的网站/域名（图标 + 网站名 + 域名 + 最近访问时刻 + 次数 + 正在访问徽标；超过 10 条可展开）；点终端名/终端详情按钮打开该终端的「行为详情」弹窗；「只看此终端」切到下拉筛选。
+  - **按网站**：同一 App / 同一主域的域名聚合为一张「网站」卡片（网站名 + 名下域名、分类、访问次数、首次/最近访问、状态、今日流量、访问终端按钮），点终端按钮同样打开该终端的「行为详情」。
+- 网站名：已归类应用显示应用名；未归类域名显示网页 `<title>`（`sitetitle.lua` 取标题并截短），抓不到的退回主域 `etld`。
+- 图标：已归类应用用应用图标；未归类或服务类域名用 `GET /cgi-bin/fav?d=<域名>`（`device/root/favicon` 7 天缓存，`?v=` 版本防浏览器旧图，同主域子域共用）。
 - 与终端模块联动：终端详情底部「查看该终端的网站访问 →」直接切到本页并只筛该终端的网站；终端列表的「正在访问」列仍保留（实时快照），历史回看走本页或终端详情的最近 7 天会话表。
 
 ### 10.2 特征库「APP 适配进度」框
@@ -332,3 +336,9 @@ Clash 挂掉时 `/visits` 返回 `{"ok":false,"err":"clash-unavailable","rows":[
 
 - 新增搜索框（名称 / IP / MAC，`devQuery` 过滤 `devList`，与在线/类型筛选叠加）。
 - 去掉终端表格的「今日流量」列（以及手机卡片的「今日」格），保留「正在访问」列并补上表头（此前只有单元格没有表头）。
+
+### 10.4 网站名与 favicon 缓存（按终端视图）
+
+- **favicon**（`device/www/cgi-bin/fav`）：按 eTLD 主域缓存到 U 盘 `panel/fav/<etld>.bin` + `.ct`（7 天）。`d` 是子域时先查 `.etld` 缓存；再按 HTTPS 直连 → Clash 代理 → 网页 `<link rel=icon/apple-touch-icon>` → HTTP 直连 → Google s2（经代理）的顺序尝试；失败记 `/tmp/fav_neg/<etld>` 15 分钟负缓存。前端 `apps.js` 的 `favUrl()` 已改为 `?d=<etld>`，同站子域共用一张图一份缓存。
+- **网站名**（`device/www/cgi-bin/sitename?d=<域名>&f=1`）：`sitetitle.lua` 解析 `<title>`，去掉站点分隔符后缀（` - ` / ` | ` / ` · ` / ` — ` 等，plain find 匹配多字节 UTF-8 分隔符），只接受合法 UTF-8（GBK 页面直接放弃，不出现乱码），截到 48 字符；缓存 U 盘 `panel/fav/<etld>.name` 7 天，失败负缓存 `/tmp/fav_neg/t_<etld>` 15 分钟。`f=1` 才联网抓，不带只读缓存。
+- **预热**（`icon_auto.sh` 第 2 段）：cron 每 10 分钟跑一次，从 `out.json` + 最近 7 天 sessions 提取 Top 域名归并 eTLD，调本地 `/cgi-bin/fav` 预热 24 个（`--full` 60 个），再给未归类（aid 为空）etld 调 `/cgi-bin/sitename?f=1` 预热 6 个标题（`--full` 24 个）。两个踩过的坑：① BusyBox ash 把 `trap cleanup EXIT` 继承给 `( ... ) &` 子 shell，子 shell 一退出就删掉 `$W`，后面的标题预热永远拿不到候选 → cleanup 里加 `[ "$$" = "$MAIN_PID" ] || return 0` 守卫，预热候选列表也先读进变量；② awk 里 `(aid_e[e] || "")` 在值为空时输出 `0` 而不是空串（`||` 返回布尔），导致 `$2 == ""` 永远匹配不到 → 直接写 `print e "\t" aid_e[e]`。

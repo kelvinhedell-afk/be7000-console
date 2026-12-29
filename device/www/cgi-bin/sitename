@@ -1,0 +1,139 @@
+#!/bin/sh
+# sitename CGI — 给「未归类网站/域名」提供真实网站名（网页 <title>），缓存 U 盘 panel/fav/<etld>.name，7 天有效
+# 用法: /cgi-bin/sitename?d=<域名>        只读缓存（命中输出 {"ok":true,"name":"..."}，未命中 {"ok":false}）
+#       /cgi-bin/sitename?d=<域名>&f=1    未命中时实时抓取网页 title 并写缓存（供 icon_auto.sh 预热用）
+# 只接受合法 UTF-8 的 title（GBK 等页面宁可不给也不错乱码）；按 etld 主域缓存
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Content-Type: application/json; charset=utf-8\r\n'
+
+notfound() {
+  printf 'Status: 404 Not Found\r\nCache-Control: max-age=60\r\n\r\n{"ok":false}\n'
+  exit 0
+}
+failout() {
+  printf 'Cache-Control: no-store\r\n\r\n{"ok":false}\n'
+  exit 0
+}
+
+d=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^d=//p' | head -1 | awk '{ gsub(/%[0-9a-fA-F][0-9a-fA-F]/, ""); gsub(/\+/, " "); printf "%s", tolower($0) }')
+d=$(printf '%s' "$d" | sed 's/^\*\.//; s/^www\.//; s/\.$//')
+force=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^f=//p' | head -1)
+
+case "$d" in
+  ""|*[!a-z0-9.-]*|.*|*.|*..*) notfound ;;
+esac
+case "$d" in
+  localhost*|*.local|*.lan|*.internal|*.home|*.arpa|*.invalid) notfound ;;
+esac
+case "$d" in *.*) ;; *) notfound ;; esac
+case "$d" in *[!0-9.]*) ;; *) notfound ;; esac
+
+MON=/data/monitor
+etld=$(H="$d" lua -e '
+local h = os.getenv("H") or ""
+local two = { ["com.cn"]=1,["net.cn"]=1,["org.cn"]=1,["gov.cn"]=1,["edu.cn"]=1,["ac.cn"]=1,
+  ["co.jp"]=1,["ne.jp"]=1,["or.jp"]=1,["co.kr"]=1,["or.kr"]=1,["co.uk"]=1,["org.uk"]=1,["ac.uk"]=1,
+  ["com.hk"]=1,["org.hk"]=1,["edu.hk"]=1,["com.tw"]=1,["org.tw"]=1,["com.au"]=1,["net.au"]=1,["org.au"]=1,
+  ["co.in"]=1,["co.nz"]=1,["com.sg"]=1,["com.my"]=1,["com.br"]=1,["com.mo"]=1,["com.vn"]=1 }
+local a, b, c = h:match("^([^%.]+)%.([^%.]+)%.([^%.]+)$")
+if a and b and c then
+  local tail2 = b .. "." .. c
+  if two[tail2] then io.write(tail2) else io.write(a .. "." .. tail2) end
+  os.exit(0)
+end
+io.write(h:match("[^%.]+%.[^%.]+$") or h)
+' 2>/dev/null)
+case "$etld" in
+  ""|*[!a-z0-9.-]*|.*|*..*|*.*.*) notfound ;;
+esac
+case "$etld" in
+  10.*|127.*|169.254.*|192.168.*|0.*|255.*) notfound ;;
+esac
+
+FAVDIR=$MON/www/fav
+[ -d "$FAVDIR" ] || FAVDIR=/tmp/favdir
+mkdir -p "$FAVDIR" /tmp/fav_neg 2>/dev/null
+namef="$FAVDIR/$etld.name"
+now=$(date +%s)
+
+emit_cached() {
+  t=$(cat "$namef" 2>/dev/null | tr -d '\r\n')
+  [ -n "$t" ] || return 1
+  je=$(T="$t" lua -e '
+local s = os.getenv("T") or ""
+s = s:gsub("\\", "\\\\"):gsub("\"", "\\\""):gsub("[%z\1-\31\127]", function(c) return string.format("\\u%04x", string.byte(c)) end)
+io.write(s)')
+  printf 'Cache-Control: public, max-age=3600\r\n\r\n{"ok":true,"name":"%s"}\n' "$je"
+  exit 0
+}
+
+# 缓存 7 天有效
+if [ -s "$namef" ]; then
+  mt=$(date -r "$namef" +%s 2>/dev/null || echo 0)
+  if [ $((now - mt)) -lt 604800 ]; then emit_cached; fi
+fi
+
+# 默认只读缓存
+if [ "$force" != "1" ]; then
+  printf 'Cache-Control: no-store\r\n\r\n{"ok":false}\n'
+  exit 0
+fi
+
+negf="/tmp/fav_neg/t_$etld"
+if [ -f "$negf" ]; then
+  mt=$(date -r "$negf" +%s 2>/dev/null || echo 0)
+  if [ $((now - mt)) -lt 900 ]; then failout; fi
+  rm -f "$negf"
+fi
+
+LDIR="/tmp/.namelk_$etld"
+got_lock=0
+i=0
+while [ $i -lt 2 ]; do
+  if mkdir "$LDIR" 2>/dev/null; then got_lock=1; break; fi
+  if [ -s "$namef" ]; then break; fi
+  i=$((i + 1))
+  sleep 1
+done
+if [ "$got_lock" != "1" ]; then
+  if [ -s "$namef" ]; then emit_cached; fi
+  failout
+fi
+
+MPORT=$(awk -F'[:[:space:]]+' '/^[[:space:]]*mixed-port:/ {print $2; exit}' /data/ShellCrash/config.yaml 2>/dev/null)
+case "$MPORT" in ''|*[!0-9]*) MPORT=7890 ;; esac
+PX="http://127.0.0.1:$MPORT"
+tmp="/tmp/sitename.$$.html"
+
+fetch_title() {
+  u="$1"; px="$2"
+  rm -f "$tmp"
+  if [ -n "$px" ]; then
+    curl $px -k -sL -m 4 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0" -o "$tmp" "$u" </dev/null 2>/dev/null || true
+  else
+    curl -k -sL -m 4 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0" -o "$tmp" "$u" </dev/null 2>/dev/null || true
+  fi
+  [ -s "$tmp" ] || { rm -f "$tmp"; return 1; }
+  t=$(lua "$MON/sitetitle.lua" "$tmp" 2>/dev/null)
+  rm -f "$tmp"
+  [ -n "$t" ] || return 1
+  return 0
+}
+
+title=""
+for cpx in "" "$PX"; do
+  if fetch_title "https://$etld/" "$cpx" && [ -n "$t" ]; then title="$t"; break; fi
+done
+if [ -z "$title" ]; then
+  for cpx in "" "$PX"; do
+    if fetch_title "https://www.$etld/" "$cpx" && [ -n "$t" ]; then title="$t"; break; fi
+  done
+fi
+rmdir "$LDIR" 2>/dev/null
+if [ -z "$title" ]; then
+  : > "$negf" 2>/dev/null
+  failout
+fi
+printf '%s' "$title" > "$namef.t.$$" 2>/dev/null && mv -f "$namef.t.$$" "$namef" 2>/dev/null && chmod 644 "$namef" 2>/dev/null
+rm -f "$negf" 2>/dev/null
+emit_cached

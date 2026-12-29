@@ -1,6 +1,7 @@
 #!/bin/sh
 # fav CGI — 给「未归类域名/网站」提供本站官方 favicon（不写死其它应用图标，抓不到就 404 让前端画干净首字圆标）
-# 用法: /cgi-bin/fav?d=<域名>   结果缓存在 U 盘 panel/fav/<etld>.bin，有效期 7 天；失败负缓存 30 分钟（内存 /tmp/fav_neg）
+# 用法: /cgi-bin/fav?d=<域名>   结果缓存在 U 盘 panel/fav/<etld>.bin，有效期 7 天；失败负缓存 15 分钟（内存 /tmp/fav_neg）
+# 取主域 etld 优先：子域先复用主域缓存，未命中再抓主域 favicon（避免子域逐个超时）
 printf 'Access-Control-Allow-Origin: *\r\n'
 
 d=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^d=//p' | head -1 | awk '{ gsub(/%[0-9a-fA-F][0-9a-fA-F]/, ""); gsub(/\+/, " "); printf "%s", tolower($0) }')
@@ -83,6 +84,16 @@ if [ -s "$cachef" ] && [ -s "$ctf" ]; then
     exit 0
   fi
 fi
+# 主域缓存兜底（如 api.github.com 直接复用 github.com 的 favicon）
+if [ ! -s "$cachef" ] && [ "$d" != "$etld" ] && [ -s "$etag_c" ] && [ -s "$etag_ct" ]; then
+  mt=$(date -r "$etag_c" +%s 2>/dev/null || echo 0)
+  if [ $((now - mt)) -lt 604800 ]; then
+    ct=$(head -1 "$etag_ct")
+    printf 'Content-Type: %s\r\nContent-Length: %s\r\nCache-Control: public, max-age=86400\r\n\r\n' "$ct" "$(wc -c < "$etag_c" | tr -d ' ')"
+    cat "$etag_c"
+    exit 0
+  fi
+fi
 
 # 负缓存 15 分钟（抓不到的域名不反复去上游撞墙；临时失败 15 分钟后也会重试）
 if [ -f "$negf" ]; then
@@ -90,6 +101,8 @@ if [ -f "$negf" ]; then
   if [ $((now - mt)) -lt 900 ]; then notfound; fi
   rm -f "$negf"
 fi
+neg_e="/tmp/fav_neg/$etld"
+neg_fresh() { [ -f "$1" ] && [ $((now - $(date -r "$1" +%s 2>/dev/null || echo 0))) -lt 900 ]; }
 
 # 同域名并发合并锁（避免 10 个并发请求同时去 curl 上游）；残留 >30s 锁自动回收
 LDIR="/tmp/.favlk_$d"
@@ -118,9 +131,9 @@ try_url() {
   u="$1"; px="$2"; sz="$(wc -c < /dev/null 2>/dev/null)"; sz=40
   rm -f "$tmp"
   if [ -n "$px" ]; then
-    curl $px -k -fsSL -m 7 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0" -o "$tmp" "$u" </dev/null 2>/dev/null || true
+    curl $px -k -fsSL -m 3 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0" -o "$tmp" "$u" </dev/null 2>/dev/null || true
   else
-    curl -k -fsSL -m 6 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0" -o "$tmp" "$u" </dev/null 2>/dev/null || true
+    curl -k -fsSL -m 3 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0" -o "$tmp" "$u" </dev/null 2>/dev/null || true
   fi
   [ -s "$tmp" ] || { rm -f "$tmp"; return 1; }
   k=$(lua "$LUA" imgcheck "$tmp" "$sz" 2>/dev/null) || { rm -f "$tmp"; return 1; }
@@ -144,13 +157,13 @@ try_url() {
 
 fetch_domain() {
   fd="$1"
-  # ① 完整域名 favicon.ico 直连（https -k / http）与代理
+  # ① favicon.ico 直连 → 走代理（境外站直连超时场景，早点切代理省时间）
   try_url "https://$fd/favicon.ico" "" && return 0
-  try_url "http://$fd/favicon.ico" "" && return 0
+  try_url "https://$fd/favicon.ico" "$PX" && return 0
   # ② 首页 HTML 解析 link rel=icon / apple-touch-icon（直链 + 代理各试一次）
   for cpx in "" "$PX"; do
     rm -f "$tmp.html"
-    page_out=$(curl $cpx -k -sL -m 6 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" -w '\n%{url_effective}' "https://$fd/" </dev/null 2>/dev/null)
+    page_out=$(curl $cpx -k -sL -m 4 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" -w '\n%{url_effective}' "https://$fd/" </dev/null 2>/dev/null)
     if [ -n "$page_out" ]; then
       base_url=$(printf '%s' "$page_out" | tail -1)
       case "$base_url" in http://*|https://*) ;; *) base_url="https://$fd/" ;; esac
@@ -168,8 +181,8 @@ fetch_domain() {
       rm -f "$tmp.html"
     fi
   done
-  # ③ 官网 /favicon.ico 走代理再试一次（境外站直连超时场景）
-  try_url "https://$fd/favicon.ico" "$PX" && return 0
+  # ③ http favicon.ico 直连（少见）
+  try_url "http://$fd/favicon.ico" "" && return 0
   # ④ Google s2 走代理
   try_url "https://www.google.com/s2/favicons?domain=$fd&sz=64" "$PX" && return 0
   return 1
@@ -179,29 +192,39 @@ fetch_and_save() {
   tmp="/tmp/favimg.$$"
   rm -f "$tmp" "$tmp.html"
   ok_ct=""
-  if fetch_domain "$d"; then
-    :
-  elif [ "$d" != "$etld" ] && fetch_domain "$etld"; then
-    :
-  elif [ -s "$etag_c" ] && [ -s "$etag_ct" ] && [ $((now - $(date -r "$etag_c" +%s 2>/dev/null || echo 0))) -lt 604800 ]; then
-    # 主域正缓存复用兜底
-    cp "$etag_c" "$cachef.t.$$" 2>/dev/null && mv -f "$cachef.t.$$" "$cachef" && chmod 644 "$cachef" 2>/dev/null
-    printf '%s\n' "$(head -1 "$etag_ct")" > "$ctf.t.$$" && mv -f "$ctf.t.$$" "$ctf" && chmod 644 "$ctf" 2>/dev/null
-    rm -f "$negf" "$tmp" "$tmp.html"
-    return 0
-  else
+  if [ "$d" = "$etld" ]; then
+    fetch_domain "$etld" || { : > "$negf"; rm -f "$tmp" "$tmp.html"; return 1; }
+    ct="$ok_ct"
+    cp "$tmp" "$cachef.t.$$" 2>/dev/null && mv -f "$cachef.t.$$" "$cachef" && chmod 644 "$cachef" 2>/dev/null
+    printf '%s\n' "$ct" > "$ctf.t.$$" && mv -f "$ctf.t.$$" "$ctf" && chmod 644 "$ctf" 2>/dev/null
     rm -f "$tmp" "$tmp.html"
-    return 1
+    return 0
   fi
-  ct="$ok_ct"
-  cp "$tmp" "$cachef.t.$$" 2>/dev/null && mv -f "$cachef.t.$$" "$cachef" && chmod 644 "$cachef" 2>/dev/null
-  printf '%s\n' "$ct" > "$ctf.t.$$" && mv -f "$ctf.t.$$" "$ctf" && chmod 644 "$ctf" 2>/dev/null
-  # 同时写主域缓存（供其它未单独缓存的子域复用，前提是主域无冲突）
-  if [ ! -s "$etag_c" ] && [ "$etld" != "$d" ]; then
-    cp "$cachef" "$etag_c" 2>/dev/null && printf '%s\n' "$ct" > "$etag_ct" 2>/dev/null
+  # 子域：先抓主域（一次抓取同时写主域缓存与子域缓存），失败再抓子域自身
+  if ! neg_fresh "$neg_e"; then
+    if fetch_domain "$etld"; then
+      ct="$ok_ct"
+      cp "$tmp" "$etag_c.t.$$" 2>/dev/null && mv -f "$etag_c.t.$$" "$etag_c" && chmod 644 "$etag_c" 2>/dev/null
+      printf '%s\n' "$ct" > "$etag_ct.t.$$" && mv -f "$etag_ct.t.$$" "$etag_ct" && chmod 644 "$etag_ct" 2>/dev/null
+      cp "$tmp" "$cachef.t.$$" 2>/dev/null && mv -f "$cachef.t.$$" "$cachef" && chmod 644 "$cachef" 2>/dev/null
+      printf '%s\n' "$ct" > "$ctf.t.$$" && mv -f "$ctf.t.$$" "$ctf" && chmod 644 "$ctf" 2>/dev/null
+      rm -f "$negf" "$tmp" "$tmp.html"
+      return 0
+    fi
+    : > "$neg_e" 2>/dev/null
   fi
-  rm -f "$negf" "$tmp" "$tmp.html"
-  return 0
+  if ! neg_fresh "$negf"; then
+    if fetch_domain "$d"; then
+      ct="$ok_ct"
+      cp "$tmp" "$cachef.t.$$" 2>/dev/null && mv -f "$cachef.t.$$" "$cachef" && chmod 644 "$cachef" 2>/dev/null
+      printf '%s\n' "$ct" > "$ctf.t.$$" && mv -f "$ctf.t.$$" "$ctf" && chmod 644 "$ctf" 2>/dev/null
+      rm -f "$negf" "$tmp" "$tmp.html"
+      return 0
+    fi
+    : > "$negf" 2>/dev/null
+  fi
+  rm -f "$tmp" "$tmp.html"
+  return 1
 }
 
 fetch_failed=0
@@ -219,6 +242,5 @@ if [ -s "$cachef" ] && [ -s "$ctf" ]; then
   exit 0
 fi
 
-# 只有真正抓到上游但全部校验失败才写负缓存；抢锁未轮到而失败的绝不写
-[ "$fetch_failed" = "1" ] && : > "$negf"
+# 负缓存由 fetch_and_save 在失败时写入；抢锁未轮到而失败的绝不写
 notfound
