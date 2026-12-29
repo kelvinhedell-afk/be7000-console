@@ -1629,7 +1629,7 @@ watch(tab, v => {
 
 <template>
   <div class="space-y-4">
-    <div class="flex items-center gap-2 overflow-x-auto pb-1 -mx-4 px-4 md:mx-0 md:px-0 md:pb-0">
+    <div class="flex flex-wrap items-center gap-1.5">
       <button v-for="t in [['board','看板'],['devices','终端'],['flow','流量统计'],['audit','上网记录'],['sites','网站访问'],['rules','规则添加'],['apps','特征库']]" :key="t[0]"
         class="h-8 px-4 rounded-lg text-[13px] transition-colors shrink-0 whitespace-nowrap"
         :class="tab === t[0] ? 'bg-raised text-ink' : 'text-muted hover:text-ink'"
@@ -1773,6 +1773,7 @@ watch(tab, v => {
       <div class="flex items-center gap-3 flex-wrap">
         <button class="btn" @click="loadClients">刷新</button>
         <input v-model="devQuery" class="input w-[240px]" placeholder="搜索名称 / IP / MAC" />
+        <button class="btn h-7 px-2 text-[11px]" title="查看各终端最近 7 天访问的网站与域名" @click="tab = 'sites'">网站访问（近 7 天）→</button>
         <span class="text-[12px] text-faint">
           共 {{ devList.length }} 台
           <span v-if="devFilter !== 'all'" class="text-signal">· 筛选：{{ devFilter }}</span>
