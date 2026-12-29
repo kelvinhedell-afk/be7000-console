@@ -71,8 +71,29 @@ if [ "$action" = "status" ]; then
   p_total=$(printf '%s' "$progress" | sed -n 's/.*"total":\([0-9]*\).*/\1/p'); [ -z "$p_total" ] && p_total=0
   p_chg=$(printf '%s' "$progress" | sed -n 's/.*"changed":\([0-9]*\).*/\1/p'); [ -z "$p_chg" ] && p_chg=0
   p_fail=$(printf '%s' "$progress" | sed -n 's/.*"fail":\([0-9]*\).*/\1/p'); [ -z "$p_fail" ] && p_fail=0
-  printf '{"ok":true,"total":%s,"have":%s,"auto":%s,"fixRunning":%s,"fixDone":%s,"fixTotal":%s,"fixChanged":%s,"fixFail":%s}\n' \
-    "$total" "$have" "$auto" "$r" "$p_done" "$p_total" "$p_chg" "$p_fail"
+  # 定时自动补缺健康状态（appfix_auto.tsv：ts mode ok fail fav running）
+  cronline=0; grep -q 'icon_auto.sh' /etc/crontabs/root 2>/dev/null && cronline=1
+  cronrun=0; ps w 2>/dev/null | grep -q '[c]rond' && cronrun=1
+  al_ts=0; al_mode="-"; al_ok=0; al_fail=0; al_fav=0; al_run=0
+  if [ -f "$MON/appfix_auto.tsv" ]; then
+    IFS="$(printf '\t')" read -r al_ts al_mode al_ok al_fail al_fav al_run < "$MON/appfix_auto.tsv" 2>/dev/null || true
+  fi
+  case "$al_ts" in ''|*[!0-9]*) al_ts=0 ;; esac
+  case "$al_mode" in ''|*[!A-Za-z0-9_-]*) al_mode="-" ;; esac
+  case "$al_ok" in ''|*[!0-9]*) al_ok=0 ;; esac
+  case "$al_fail" in ''|*[!0-9]*) al_fail=0 ;; esac
+  case "$al_fav" in ''|*[!0-9]*) al_fav=0 ;; esac
+  auto_proc=0; ps w 2>/dev/null | grep -q '[i]con_auto.sh' && auto_proc=1
+  al_state=none
+  if [ "$al_ts" -gt 0 ]; then
+    if [ "$al_run" = "1" ]; then
+      if [ "$auto_proc" = "1" ]; then al_state=running; else al_state=interrupted; fi
+    elif [ $((now - al_ts)) -le 900 ]; then al_state=ok
+    else al_state=stale; fi
+  fi
+  adapt=$(lua "$MON/appfix_status.lua" 2>/dev/null); [ -n "$adapt" ] || adapt='{"running":[],"recent":[]}'
+  printf '{"ok":true,"total":%s,"have":%s,"auto":%s,"fixRunning":%s,"fixDone":%s,"fixTotal":%s,"fixChanged":%s,"fixFail":%s,"autoCron":%s,"autoCronRunning":%s,"autoLast":%s,"autoLastMode":"%s","autoLastOk":%s,"autoLastFail":%s,"autoLastFav":%s,"autoLastState":"%s","adapt":%s}\n' \
+    "$total" "$have" "$auto" "$r" "$p_done" "$p_total" "$p_chg" "$p_fail" "$cronline" "$cronrun" "$al_ts" "$al_mode" "$al_ok" "$al_fail" "$al_fav" "$al_state" "$adapt"
   exit 0
 fi
 

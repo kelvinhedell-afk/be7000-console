@@ -17,6 +17,7 @@ LOCKD=/tmp/.ifetch_src.lock
 
 trap 'rm -f "$TMP.icon" "$TMP.icon2" "$TMP.json" "$TMP.html" "$TMP.src" "$TMP.dup" 2>/dev/null; rmdir "$LOCKD" 2>/dev/null || true' EXIT INT TERM
 touch "$CUSTOM" "$SRC" 2>/dev/null
+. /data/monitor/appfix.sh 2>/dev/null || true
 
 ID="$1"
 FORCE="$2"
@@ -91,6 +92,7 @@ save_ok() {
   ( umask 022; printf '%s\n' "$seq" > "$MON/.icons_seq.$$" && mv -f "$MON/.icons_seq.$$" "$MON/.icons_seq" ) 2>/dev/null
   chmod 644 "$MON/.icons_seq" 2>/dev/null
   rmdir "$LOCKD" 2>/dev/null || true
+  af_done ok "$ID" "$NAME" "$CAT" "$AF_STORE" "$AF_KEY" 2>/dev/null || true
   echo "$sk_name"
   return 0
 }
@@ -155,12 +157,23 @@ case "$ID" in
     [ -z "$NAME" ] && NAME=$(awk -F'|' -v id="$ID" '$1=="@app" && $2==id{print $3; exit}' "$MON/app_domains.tsv" 2>/dev/null)
     ;;
 esac
+CAT=$(awk -F'|' -v id="$ID" '$1==id && $4!=""{print $4; exit}' "$APPS" "$CUSTOM" 2>/dev/null)
+[ -z "$CAT" ] && case "$ID" in svc_*) CAT="网络服务" ;; site_*) CAT="常用网站" ;; esac
+AF_STORE="准备中"
+AF_KEY="域名"
+if [ -n "$PKG" ]; then AF_KEY="包名"; elif [ -n "$NAME" ]; then AF_KEY="应用名"; fi
+af_live "$ID" "$NAME" "$CAT" "$AF_STORE" "$AF_KEY" 2>/dev/null || true
 
 # 0) 人工精确锁定表 icon_pins.tsv（TAB 分隔：id \t trackid|pkg|site|s2|url \t 值）
 if [ -f "$PINS" ]; then
   pline=$(awk -F'\t' -v id="$ID" '$1==id{print; exit}' "$PINS" 2>/dev/null)
   pmode=$(printf '%s' "$pline" | cut -f2)
   pval=$(printf '%s' "$pline" | cut -f3 | tr -d ' \r\n')
+  case "$pmode" in
+    trackid) AF_STORE="App Store"; AF_KEY="trackid"; af_live "$ID" "$NAME" "$CAT" "$AF_STORE" "$AF_KEY" 2>/dev/null || true ;;
+    s2|url) AF_STORE="官网"; AF_KEY="图标地址"; af_live "$ID" "$NAME" "$CAT" "$AF_STORE" "$AF_KEY" 2>/dev/null || true ;;
+    site) AF_STORE="官网"; AF_KEY="域名"; af_live "$ID" "$NAME" "$CAT" "$AF_STORE" "$AF_KEY" 2>/dev/null || true ;;
+  esac
   if [ "$pmode" = "trackid" ] && [ -n "$pval" ]; then
     case "$pval" in *[!0-9]*) pval="" ;; esac
     if [ -n "$pval" ]; then
@@ -218,6 +231,7 @@ fi
 
 # 1) 有包名 → 按包名从应用宝/Play 详情页拿该包自己的图标（包名比较忽略大小写）
 if [ -n "$PKG" ]; then
+  AF_STORE="应用宝/Google Play"; AF_KEY="包名"; af_live "$ID" "$NAME" "$CAT" "$AF_STORE" "$AF_KEY" 2>/dev/null || true
   M=$("$MON/appmeta.sh" "$PKG" 2>/dev/null)
   if [ -n "$M" ]; then
     MPKG=$(printf '%s' "$M" | cut -f1)
@@ -232,6 +246,7 @@ if [ -n "$PKG" ]; then
           case "$URL" in http://pp.myapp.com/*|https://pp.myapp.com/*) URL=$(printf '%s' "$URL" | sed 's#/[0-9]\{1,4\}$#/128#') ;; esac
           case "$MSRC" in cache-*) MSRC=${MSRC#cache-} ;; esac
           case "$MSRC" in yyb|play) ;; *) MSRC=yyb ;; esac
+          case "$MSRC" in play) AF_STORE="Google Play" ;; *) AF_STORE="应用宝" ;; esac
           if dl_icon "$URL" "$TMP.icon" 150; then
             save_ok "$MSRC" && exit 0
           fi
@@ -264,6 +279,7 @@ it_search() {
 }
 
 if [ -n "$NAME" ] && [ -n "$PKG" ] && printf '%s' "$PKG" | grep -q '\.'; then
+  AF_STORE="App Store"; AF_KEY="包名"; af_live "$ID" "$NAME" "$CAT" "$AF_STORE" "$AF_KEY" 2>/dev/null || true
   for spec in "cn|$PX" "us|$PX"; do
     ctry=${spec%%|*}; cpx=${spec#*|}
     if it_search "$ctry" "$cpx" "$PKG"; then
@@ -276,6 +292,7 @@ if [ -n "$NAME" ]; then
   case "$ID" in
     svc_*|site_*) ;;
     *)
+      AF_STORE="App Store"; AF_KEY="应用名"; af_live "$ID" "$NAME" "$CAT" "$AF_STORE" "$AF_KEY" 2>/dev/null || true
       for spec in "cn|$PX" "cn|" "us|$PX" "us|"; do
         ctry=${spec%%|*}; cpx=${spec#*|}
         if it_search "$ctry" "$cpx"; then
@@ -290,7 +307,7 @@ fi
 IS_SITE=0
 case "$ID" in site_*|svc_*) IS_SITE=1 ;; esac
 case "$PKG" in *.com|*.cn|*.net|*.org) IS_SITE=1 ;; esac
-[ "$IS_SITE" = "0" ] && exit 1
+if [ "$IS_SITE" = "0" ]; then af_done fail "$ID" "$NAME" "$CAT" "$AF_STORE" "$AF_KEY" 2>/dev/null || true; exit 1; fi
 
 # 收集该条目在 app_domains.tsv 里的全部 suffix/exact 域名（最多 6 个，按优先级排序），逐一尝试而不是只试一个
 DOMS=""
@@ -302,6 +319,7 @@ fi
 # 对 dpdns.org 这类主域无官网图标的免费动态 DNS 域，补充 www. 前缀也试试
 case "$DOMS" in *dpdns.org*) DOMS="$DOMS www.dpdns.org" ;; esac
 
+AF_STORE="官网"; AF_KEY="域名"; af_live "$ID" "$NAME" "$CAT" "$AF_STORE" "$AF_KEY" 2>/dev/null || true
 for dd in $DOMS; do
   case "$dd" in *[!A-Za-z0-9.-]*|"") continue ;; esac
   # 3a 官网 favicon.ico 直连（HTTPS -k + HTTP 兜底）
@@ -333,4 +351,5 @@ for dd in $DOMS; do
   if dl_icon "https://www.google.com/s2/favicons?domain=$dd&sz=64" "$TMP.icon" 40; then save_ok fav && exit 0; fi
 done
 
+af_done fail "$ID" "$NAME" "$CAT" "$AF_STORE" "$AF_KEY" 2>/dev/null || true
 exit 1

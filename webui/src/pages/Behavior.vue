@@ -44,6 +44,22 @@ const appIndex = computed(() => buildAppIndex(appsIdx.value))
 const newApp = ref({ name: '', pkg: '', domains: '' })
 const iconStatus = ref(null)
 const iconSrc = ref({})
+// —— 网站访问子模块（最近 7 天网站/域名聚合，与终端模块联动）——
+const siteRows = ref([])
+const siteDays = ref([])
+const siteTotal = ref(0)
+const siteNow = ref(0)
+const siteLoading = ref(false)
+const siteErr = ref('')
+const siteQ = ref('')
+const siteIp = ref('') // 从终端来的 ip 过滤（空=全部终端）
+let siteSeq = 0
+const siteVisibleRows = computed(() => {
+  const q = siteQ.value.trim().toLowerCase()
+  if (!q) return siteRows.value
+  return siteRows.value.filter(s => s.host.indexOf(q) >= 0 || siteAppName(s).toLowerCase().indexOf(q) >= 0)
+})
+const siteActiveCount = computed(() => siteRows.value.filter(s => s.active).length)
 const APP_CATS = ['常用网站', '聊天', 'AI', '工具', '游戏', '视频', '音乐', '金融', '购物', '生活', '教育', '阅读', '下载', '招聘', '网络服务', '智能家居', '办公协作']
 const catFilter = ref('全部')
 const iconVer = ref({})
@@ -911,7 +927,9 @@ async function startIconFix() {
 let iconFixTimer = null
 onMounted(() => {
   iconFixTimer = setInterval(() => {
-    if (tab.value === 'apps' && iconStatus.value && iconStatus.value.fixRunning) loadIconStatus().then(() => loadApps())
+    if (tab.value !== 'apps') return
+    if (iconStatus.value && iconStatus.value.fixRunning) loadIconStatus().then(() => loadApps())
+    else loadIconStatus()
   }, 6000)
 })
 onUnmounted(() => { if (iconFixTimer) clearInterval(iconFixTimer) })
@@ -926,6 +944,85 @@ watch(scanSrc, v => {
 })
 watch(scanLimit, () => { if (scanItems.value.length) scanSearch() })
 watch(scanHideHave, () => { scanPage.value = 1 })
+
+// —— 网站访问子模块 ——
+const adaptRunning = computed(() => (iconStatus.value && iconStatus.value.adapt && iconStatus.value.adapt.running) || [])
+const adaptRecent = computed(() => (iconStatus.value && iconStatus.value.adapt && iconStatus.value.adapt.recent) || [])
+const autoStateText = computed(() => {
+  const s = iconStatus.value && iconStatus.value.autoLastState
+  return ({ running: '正在自动补缺', interrupted: '上次运行被中断', ok: '上次运行正常', stale: '超过 15 分钟未运行', none: '尚未运行过' })[s] || '—'
+})
+const autoStateCls = computed(() => {
+  const s = iconStatus.value && iconStatus.value.autoLastState
+  if (s === 'ok') return 'bg-ok/15 text-ok'
+  if (s === 'running') return 'bg-info/15 text-info'
+  if (s === 'none') return 'bg-raised text-faint'
+  return 'bg-danger/15 text-danger'
+})
+async function loadSites() {
+  const seq = ++siteSeq
+  siteLoading.value = true
+  siteErr.value = ''
+  try {
+    const ip = siteIp.value
+    const r = await qcg('/sites' + (ip ? '?ip=' + encodeURIComponent(ip) : ''), 30000)
+    if (seq !== siteSeq) return
+    if (r && r.ok) {
+      siteDays.value = Array.isArray(r.days) ? r.days : []
+      siteNow.value = Number(r.now) || 0
+      siteTotal.value = Number(r.total) || 0
+      siteRows.value = (Array.isArray(r.sites) ? r.sites : []).map(x => ({
+        host: String(x[0] || ''), aid: String(x[1] || ''),
+        count: Number(x[2]) || 0, first: Number(x[3]) || 0, last: Number(x[4]) || 0,
+        active: Number(x[5]) || 0, bytes: Number(x[6]) || 0, ips: String(x[7] || '')
+      }))
+    } else {
+      siteErr.value = (r && r.msg) || '加载失败'
+    }
+  } catch (e) {
+    if (seq === siteSeq) siteErr.value = e.message || '加载失败'
+  } finally {
+    if (seq === siteSeq) siteLoading.value = false
+  }
+}
+function siteApp(s) {
+  return appOfVisitRow(appIndex.value, s.host, s.aid || '') || null
+}
+function siteAppName(s) {
+  const a = siteApp(s)
+  return a ? a.name : ''
+}
+function siteIcon(s) {
+  const a = siteApp(s)
+  return a ? appIconSrc(a) : ''
+}
+function siteIconErr(s) {
+  const a = siteApp(s)
+  if (a) onAppImgErr(a)
+}
+function siteChips(s) {
+  return (s.ips || '').split(',').filter(Boolean)
+}
+function fmtMd(ts) {
+  if (!ts) return '—'
+  const d = new Date((Number(ts) || 0) * 1000)
+  const p = n => String(n).padStart(2, '0')
+  return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes())
+}
+function sitesFromDetail() {
+  const d = devDetail.value
+  if (!d || !d.row) return
+  siteIp.value = d.row.ip
+  closeDetail()
+  tab.value = 'sites'
+  loadSites()
+}
+function openDevByIp(ip) {
+  const c = (clients.value || []).find(x => x.ip === ip)
+  if (!c) return
+  tab.value = 'devices'
+  openDetail(c)
+}
 
 const scanFreshCount = computed(() => scanItems.value.filter(it => it.have !== 'yes').length)
 const scanHaveCount = computed(() => scanItems.value.length - scanFreshCount.value)
@@ -1327,15 +1424,17 @@ function startTimers() {
   loadClients(); loadMetrics(); loadDevNames(); loadRemarks()
   if (tab.value === 'board') loadBoardExtra()
   if (tab.value === 'devices') loadQos()
+  if (tab.value === 'sites') loadSites()
   timer = setInterval(() => { if (tab.value === 'board') loadMetrics() }, 1000)
   timers.push(timer)
   timers.push(setInterval(() => { if (tab.value === 'board') loadBoardExtra() }, 10000))
   timers.push(setInterval(loadDevNames, 300000))
   timers.push(setInterval(() => {
-    if (tab.value === 'board' || tab.value === 'devices' || tab.value === 'rules' || tab.value === 'audit') loadClients()
+    if (tab.value === 'board' || tab.value === 'devices' || tab.value === 'rules' || tab.value === 'audit' || tab.value === 'sites') loadClients()
     if (tab.value === 'devices') loadQos()
   }, 5000))
   timers.push(setInterval(() => { if (tab.value === 'devices') loadDeviceApps() }, 60000))
+  timers.push(setInterval(() => { if (tab.value === 'sites') loadSites() }, 30000))
 }
 
 function stopTimers() {
@@ -1350,6 +1449,7 @@ function onVisible() {
   loadClients(); loadMetrics()
   if (tab.value === 'board') loadBoardExtra()
   if (tab.value === 'devices') loadQos()
+  if (tab.value === 'sites') loadSites()
 }
 
 onMounted(() => {
@@ -1387,6 +1487,7 @@ watch(tab, v => {
     loadDeviceApps(); loadRemarks()
   }
   if (v === 'rules') { if (!policies.value.length) loadPolicies(); if (!apps.value.length) loadApps() }
+  if (v === 'sites') { if (!appsIdx.value.length) loadApps(); loadSites() }
   if (v === 'apps') { if (!apps.value.length) loadApps(); if (!iconStatus.value) loadIconStatus() }
 })
 </script>
@@ -1394,7 +1495,7 @@ watch(tab, v => {
 <template>
   <div class="space-y-4">
     <div class="flex items-center gap-2 overflow-x-auto pb-1 -mx-4 px-4 md:mx-0 md:px-0 md:pb-0">
-      <button v-for="t in [['board','看板'],['devices','终端'],['flow','流量统计'],['audit','上网记录'],['rules','规则添加'],['apps','特征库']]" :key="t[0]"
+      <button v-for="t in [['board','看板'],['devices','终端'],['flow','流量统计'],['audit','上网记录'],['sites','网站访问'],['rules','规则添加'],['apps','特征库']]" :key="t[0]"
         class="h-8 px-4 rounded-lg text-[13px] transition-colors shrink-0 whitespace-nowrap"
         :class="tab === t[0] ? 'bg-raised text-ink' : 'text-muted hover:text-ink'"
         @click="tab = t[0]">{{ t[1] }}</button>
@@ -1599,7 +1700,7 @@ watch(tab, v => {
           <thead><tr>
             <th class="th w-8"><input type="checkbox" :checked="devList.length > 0 && devList.every(c => selIps[c.ip])" @change="selectAllVisibleRows($event.target.checked)" /></th>
             <th class="th">终端信息</th><th class="th">IP 地址</th><th class="th">上行（实时）</th><th class="th">下行（实时）</th>
-            <th class="th">会话数</th><th class="th">今日流量</th><th class="th">常用 APP（TOP5）</th><th class="th">限速 / 联网状态</th>
+            <th class="th">会话数</th><th class="th">常用 APP（TOP5）</th><th class="th">正在访问</th><th class="th">限速 / 联网状态</th>
             <th class="th">状态</th><th class="th text-right">操作</th>
           </tr></thead>
           <tbody>
@@ -1622,7 +1723,6 @@ watch(tab, v => {
               <td class="td text-info">{{ rate(c.rate_up) }}</td>
               <td class="td text-signal">{{ rate(c.rate_down) }}</td>
               <td class="td text-muted whitespace-nowrap">{{ sessions(c.ip) === null ? '—' : sessions(c.ip) }}</td>
-              <td class="td">{{ bytes((c.today_up || 0) + (c.today_down || 0)) }}</td>
               <td class="td">
                 <div class="flex flex-wrap gap-1.5 w-[300px] overflow-hidden">
                   <span v-for="a in (appByIp[c.ip] || [])" :key="a.name" class="inline-flex items-center gap-1 h-[22px] pl-0.5 pr-2 rounded-md bg-raised">
@@ -1688,10 +1788,9 @@ watch(tab, v => {
             </span>
           </div>
 
-          <div class="grid grid-cols-3 gap-2 mt-2 text-[12px]">
+          <div class="grid grid-cols-2 gap-2 mt-2 text-[12px]">
             <div><div class="text-[10px] text-faint">上行</div><div class="text-info tabular-nums">{{ rate(c.rate_up) }}</div></div>
             <div><div class="text-[10px] text-faint">下行</div><div class="text-signal tabular-nums">{{ rate(c.rate_down) }}</div></div>
-            <div><div class="text-[10px] text-faint">今日</div><div class="tabular-nums">{{ bytes((c.today_up || 0) + (c.today_down || 0)) }}</div></div>
           </div>
 
           <div v-if="(appByIp[c.ip] || []).length" class="flex flex-wrap gap-1.5 mt-2">
@@ -1784,7 +1883,10 @@ watch(tab, v => {
             <div>
               <div class="flex items-center justify-between gap-2 mb-2">
                 <div class="label">最近 7 天访问记录（应用 / 域名到底访问了多久）</div>
-                <button class="btn h-7 px-2 text-[11px]" :disabled="sessLoading" @click="loadSessions(sessDay)">{{ sessLoading ? '刷新中…' : '刷新' }}</button>
+                <div class="flex items-center gap-1">
+                  <button class="btn h-7 px-2 text-[11px]" @click="sitesFromDetail">查看该终端的网站访问 →</button>
+                  <button class="btn h-7 px-2 text-[11px]" :disabled="sessLoading" @click="loadSessions(sessDay)">{{ sessLoading ? '刷新中…' : '刷新' }}</button>
+                </div>
               </div>
               <div class="flex flex-wrap gap-1.5 mb-2">
                 <button v-for="(d, i) in sessDays" :key="d" class="btn h-7 px-2 text-[11px]" :class="sessDay === d ? 'btn-primary' : ''" @click="pickSessDay(d)">{{ dayLabel(d, i, sessDays.length) }}</button>
@@ -1902,6 +2004,59 @@ watch(tab, v => {
           </table>
         </div>
       </div>
+    </template>
+
+    <!-- 网站访问：最近 7 天各终端访问的网站/域名（与终端模块联动） -->
+    <template v-else-if="tab === 'sites'">
+      <div class="flex flex-wrap items-center gap-2">
+        <select v-model="siteIp" class="input w-[210px]" @change="loadSites">
+          <option value="">全部终端</option>
+          <option v-for="c in clients" :key="c.ip" :value="c.ip">{{ name(c) }} · {{ c.ip }}</option>
+        </select>
+        <input v-model="siteQ" class="input w-[220px]" placeholder="搜索网站 / 域名 / 应用" />
+        <button class="btn" :disabled="siteLoading" @click="loadSites">{{ siteLoading ? '刷新中…' : '刷新' }}</button>
+        <span class="text-[12px] text-faint">
+          最近 7 天共 {{ siteTotal }} 个网站/域名 · 正在访问 {{ siteActiveCount }} 个 · 每 30 秒自动刷新
+        </span>
+        <button v-if="siteIp" class="btn h-7 px-2 text-[11px]" @click="siteIp = ''; loadSites()">清除终端筛选</button>
+      </div>
+      <div class="card overflow-hidden">
+        <table class="w-full">
+          <thead><tr>
+            <th class="th">网站 / 域名</th><th class="th">归属</th><th class="th">访问次数</th>
+            <th class="th">首次访问</th><th class="th">最近访问</th><th class="th">状态</th>
+            <th class="th">今日流量</th><th class="th">访问终端</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="(s, i) in siteVisibleRows" :key="s.host + '|' + i" class="hover:bg-raised/60">
+              <td class="td">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span class="relative w-5 h-5 shrink-0 rounded bg-raised text-[9px] text-faint flex items-center justify-center overflow-hidden">
+                    {{ (s.host || '?').slice(0, 1).toUpperCase() }}
+                    <img v-if="siteIcon(s)" :src="siteIcon(s)" class="absolute inset-0 w-full h-full object-contain bg-raised" loading="lazy" @error="siteIconErr(s)" />
+                    <img v-else-if="favUrl(s.host) && !favIconErr[favUrl(s.host)]" :src="favUrl(s.host)" class="absolute inset-0 w-full h-full object-contain bg-raised" loading="lazy" @error="onSiteFavErr(favUrl(s.host))" />
+                  </span>
+                  <span class="truncate max-w-[230px] text-[12px]" :title="s.host">{{ s.host }}</span>
+                </div>
+              </td>
+              <td class="td text-[12px] text-muted">{{ siteAppName(s) || '—' }}</td>
+              <td class="td text-[12px] tabular-nums">{{ s.count }}</td>
+              <td class="td text-[12px] tabular-nums text-muted whitespace-nowrap">{{ fmtMd(s.first) }}</td>
+              <td class="td text-[12px] tabular-nums whitespace-nowrap">{{ fmtMd(s.last) }}</td>
+              <td class="td text-[11px] whitespace-nowrap" :class="s.active ? 'text-ok' : 'text-faint'">{{ s.active ? '正在访问' : '已结束' }}</td>
+              <td class="td text-[12px] tabular-nums text-muted">{{ s.bytes ? bytes(s.bytes) : '—' }}</td>
+              <td class="td text-[12px]">
+                <div class="flex flex-wrap gap-1">
+                  <button v-for="ip in siteChips(s)" :key="ip" class="px-1.5 py-0.5 rounded bg-raised text-[11px] text-muted hover:text-signal" :title="'打开 ' + ipName(ip) + ' 的终端详情'" @click="openDevByIp(ip)">{{ ipName(ip) }}</button>
+                  <span v-if="!siteChips(s).length" class="text-faint">—</span>
+                </div>
+              </td>
+            </tr>
+            <tr v-if="!siteVisibleRows.length"><td class="td text-faint" colspan="8">{{ siteLoading ? '加载中…' : (siteErr || '最近 7 天暂无网站/域名访问记录') }}</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="text-[11px] text-faint">记录来自内核连接表与 Clash 会话（每 60 秒采集一次，关闭面板也会持续记录）；点击终端名可打开该终端的「行为详情」。</div>
     </template>
 
     <!-- 上网记录 -->
@@ -2057,6 +2212,52 @@ watch(tab, v => {
         <div v-if="iconStatus && iconStatus.fixDone > 0" class="text-[12px] text-faint">
           补缺进度 {{ iconStatus.fixDone }}/{{ iconStatus.fixTotal }}：新补到 {{ iconStatus.fixChanged }} 个{{ iconStatus.fixFail ? ' · 暂无官方源保留首字圆标 ' + iconStatus.fixFail + ' 个' : '' }}
           <span v-if="iconStatus.fixRunning">（后台运行中，已自动更新列表）</span>
+        </div>
+        <!-- APP 适配进度：正在适配 / 最近适配 / 定时自动补缺健康状态（每 6 秒自动刷新） -->
+        <div v-if="iconStatus" class="rounded-lg border border-line bg-raised/40 p-3 space-y-2">
+          <div class="flex flex-wrap items-center gap-2 text-[12px]">
+            <span class="label">APP 适配进度</span>
+            <span class="px-1.5 py-0.5 rounded text-[11px]" :class="autoStateCls">{{ autoStateText }}</span>
+            <span class="text-faint">
+              定时自动补缺：{{ iconStatus.autoCron ? (iconStatus.autoCronRunning ? '已排程（每 10 分钟）' : '已排程，但 crond 未运行') : '未排程' }}
+            </span>
+            <span v-if="iconStatus.autoLast" class="text-faint">
+              · 上次运行 {{ fmtMd(iconStatus.autoLast) }}（{{ iconStatus.autoLastMode === '--full' ? '一键补缺' : '定时巡检' }}）
+              · 成功 {{ iconStatus.autoLastOk }} · 失败 {{ iconStatus.autoLastFail }} · 网站图标 {{ iconStatus.autoLastFav }}
+            </span>
+            <span class="text-faint ml-auto">每 6 秒自动刷新</span>
+          </div>
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div>
+              <div class="label mb-1">正在适配（{{ adaptRunning.length }}）</div>
+              <div v-if="adaptRunning.length" class="space-y-1.5">
+                <div v-for="r in adaptRunning" :key="r.key + '|' + r.id" class="flex items-center gap-2 text-[12px]">
+                  <span class="w-5 h-5 shrink-0 rounded bg-raised text-[9px] text-faint flex items-center justify-center overflow-hidden">{{ (r.name || r.id || '?').slice(0, 1) }}</span>
+                  <span class="truncate max-w-[140px]" :title="r.id">{{ r.name || r.id }}</span>
+                  <span class="text-faint shrink-0">{{ r.cat || '—' }}</span>
+                  <span class="text-faint shrink-0">{{ r.store || '—' }}</span>
+                  <span class="text-faint font-mono text-[10px] truncate max-w-[120px]" :title="'适配功能键：' + r.key">键 {{ r.key || '—' }}</span>
+                  <span class="ml-auto text-faint shrink-0">{{ r.age }}s</span>
+                </div>
+              </div>
+              <div v-else class="text-[12px] text-faint">当前没有正在适配的 APP</div>
+            </div>
+            <div>
+              <div class="label mb-1">最近适配（{{ adaptRecent.length }}）</div>
+              <div v-if="adaptRecent.length" class="space-y-1.5 max-h-[170px] overflow-auto">
+                <div v-for="r in adaptRecent" :key="'r' + r.ts + '|' + r.id" class="flex items-center gap-2 text-[12px]">
+                  <span class="w-5 h-5 shrink-0 rounded bg-raised text-[9px] text-faint flex items-center justify-center overflow-hidden">{{ (r.name || r.id || '?').slice(0, 1) }}</span>
+                  <span class="truncate max-w-[140px]" :title="r.id">{{ r.name || r.id }}</span>
+                  <span class="text-faint shrink-0">{{ r.cat || '—' }}</span>
+                  <span class="text-faint shrink-0">{{ r.store || '—' }}</span>
+                  <span class="text-faint font-mono text-[10px] truncate max-w-[110px]" :title="'适配功能键：' + r.key">键 {{ r.key || '—' }}</span>
+                  <span class="ml-auto shrink-0" :class="r.result === 'ok' ? 'text-ok' : 'text-faint'">{{ r.result === 'ok' ? '已适配' : '失败' }}</span>
+                  <span class="text-faint shrink-0">{{ r.age }}s 前</span>
+                </div>
+              </div>
+              <div v-else class="text-[12px] text-faint">还没有适配完成记录</div>
+            </div>
+          </div>
         </div>
         <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-line">
           <button v-for="c in ['全部', ...APP_CATS]" :key="c"

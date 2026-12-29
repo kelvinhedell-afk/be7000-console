@@ -1,0 +1,59 @@
+#!/bin/sh
+# sites — 行为管理「网站访问」子模块：最近 7 天各终端访问的网站/域名聚合（含图标所需 host、aid、终端列表）
+# 参数：ip=<可选，只看某终端>  k=<token>
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+
+. /data/monitor/cgi-auth.sh
+tok=$(cgi_token)
+if [ -z "$tok" ]; then tok=$(printf "%s" "&$QUERY_STRING&" | sed -n 's/.*&k=\([^&]*\).*/\1/p'); fi
+AUTH=/tmp/xq_live.auth
+now=$(date +%s)
+ok=0
+if [ -f "$AUTH" ]; then
+  ats=$(cut -f1 "$AUTH" 2>/dev/null)
+  atok=$(cut -f2 "$AUTH" 2>/dev/null)
+  if [ "$atok" = "$tok" ] && [ -n "$ats" ] && [ $((now - ats)) -lt 300 ]; then ok=1; fi
+fi
+if [ $ok -ne 1 ]; then
+  if [ -n "$tok" ]; then
+    c=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+    if [ "$c" = "200" ]; then ok=1; printf '%s\t%s\n' "$now" "$tok" > "$AUTH"; fi
+  fi
+fi
+if [ $ok -ne 1 ]; then
+  printf 'Status: 401 Unauthorized\r\n\r\n'
+  printf '{"ok":false,"code":401,"msg":"unauthorized"}'
+  exit 0
+fi
+printf '\r\n'
+
+qparam() {
+  printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n "s/^$1=//p" | head -1
+}
+IP=$(qparam ip)
+case "$IP" in ""|*[!0-9.]*) IP="" ;; esac
+
+D=/tmp/visits
+mkdir -p "$D" 2>/dev/null
+# 今天的数据：距上次采集 45s 以上就顺手刷新一次（与 sessions CGI 同一套节流）
+last=$(cat "$D/sess_lasttick" 2>/dev/null)
+case "$last" in ""|*[!0-9]*) last=0 ;; esac
+if [ $((now - last)) -ge 45 ]; then
+  curl -s -m 4 -o "$D/cur.tmp" http://127.0.0.1:9999/connections 2>/dev/null
+  sz=$(wc -c < "$D/cur.tmp" 2>/dev/null | tr -d ' ')
+  [ -z "$sz" ] && sz=0
+  if [ "$sz" -ge 20 ]; then mv -f "$D/cur.tmp" "$D/cur.json"; else rm -f "$D/cur.tmp"; fi
+  lua /data/monitor/visit_collect.lua 300 >/dev/null 2>"$D/err_sites.log" || true
+fi
+lua /data/monitor/visit_sites.lua "$IP"

@@ -44,6 +44,8 @@ cleanup() { rm -rf "$W"; rmdir "$LOCK" 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
 
 MODE=${1:-auto}
+AFTER=/data/monitor/appfix_auto.tsv
+( umask 022; printf '%s\t%s\t0\t0\t0\t1\n' "$(date +%s)" "$MODE" > "$AFTER.t" && mv -f "$AFTER.t" "$AFTER" ) 2>/dev/null || true
 PROGDIR="$MON/iconfix"
 [ -d "$PROGDIR" ] || mkdir -p "$PROGDIR" 2>/dev/null
 if [ ! -d "$PROGDIR" ]; then PROGDIR=/tmp/iconfix; mkdir -p "$PROGDIR" 2>/dev/null; fi
@@ -250,6 +252,7 @@ LUA
   wait
 fi
 
+( umask 022; printf '%s\t%s\t%s\t%s\t%s\t0\n' "$(date +%s)" "$MODE" "${ok_c:-0}" "${fail_c:-0}" "${nf:-0}" > "$AFTER.t" && mv -f "$AFTER.t" "$AFTER" ) 2>/dev/null || true
 rm -rf "$W"
 rmdir "$LOCK" 2>/dev/null || true
 trap - EXIT INT TERM

@@ -34,6 +34,7 @@ if [ $ok -ne 1 ]; then
   exit 0
 fi
 printf '\r\n'
+. /data/monitor/appfix.sh 2>/dev/null || true
 
 APPS=/data/monitor/apps.tsv
 CUSTOM=/data/monitor/custom-apps.tsv
@@ -265,6 +266,15 @@ if [ "$action" = "import" ]; then
           case "$cid" in *[!A-Za-z0-9._-]*) continue ;; esac
           # 已有非空 PNG（例如中途人工选过）就不覆盖
           if [ -s "$ICONS/$cid.png" ]; then continue; fi
+          cname=$(awk -F'|' -v id="$cid" '$1==id{print $2; exit}' "$CUSTOM" "$APPS" 2>/dev/null)
+          ccat=$(awk -F'|' -v id="$cid" '$1==id{print $4; exit}' "$CUSTOM" "$APPS" 2>/dev/null)
+          [ -n "$ccat" ] || ccat="工具"
+          wstore="商店"
+          case "$url" in
+            *play-lh*|*play.google*) wstore="Google Play" ;;
+            *myapp.com*|*qpic.cn*) wstore="应用宝" ;;
+          esac
+          af_live_as "id_$cid" "$cid" "$cname" "$ccat" "$wstore" "包名" 2>/dev/null || true
           got=0
           if [ -n "$url" ]; then
             case "$url" in
@@ -280,6 +290,7 @@ if [ "$action" = "import" ]; then
                       isrc="yyb"; case "$url" in *play-lh*) isrc="play" ;; esac
                       printf '%s|%s\n' "$cid" "$isrc" >> "$LSRC"
                       got=1
+                      af_log ok "$cid" "$cname" "$ccat" "$wstore" "包名" 2>/dev/null || true
                     fi
                     break
                   fi
@@ -289,8 +300,10 @@ if [ "$action" = "import" ]; then
             esac
           fi
           if [ "$got" -eq 0 ]; then
+            rm -f "/tmp/appfix/id_$cid.live" "/tmp/appfix/id_$cid.live.t" 2>/dev/null || true
             timeout -t 25 /data/monitor/ifetch.sh "$cid" force >/dev/null 2>&1 || true
           fi
+          rm -f "/tmp/appfix/id_$cid.live" "/tmp/appfix/id_$cid.live.t" 2>/dev/null || true
           seq=$(cat /data/monitor/.icons_seq 2>/dev/null || echo 0)
           case "$seq" in ''|*[!0-9]*) seq=0 ;; esac
           echo $((seq + 1)) > /data/monitor/.icons_seq.t && mv -f /data/monitor/.icons_seq.t /data/monitor/.icons_seq
