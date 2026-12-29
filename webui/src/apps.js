@@ -15,6 +15,7 @@ const BG = [
   'whatismyip.akamai.com', 'ip.skk.moe',
   'pool.ntp.org', 'ntp.org', 'time.nist.gov', 'time.windows.com',
   'time.apple.com', 'time.android.com', 'time1.google.com', 'time.google.com', 'time.cloudflare.com',
+  'ntp.tencent.com', 'tpns.tencent.com', 'mirrors.cloud.tencent.com',
   'miwifi.com', 'ota.miui.com', 'update.miui.com', 'mistat.xiaomi.com', 'tracking.miui.com', 'sentry.d.xiaomi.net',
   'data.mistat.xiaomi.com',
   'fnnas.com',

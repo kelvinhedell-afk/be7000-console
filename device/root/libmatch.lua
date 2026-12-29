@@ -63,6 +63,7 @@ local DEFAULT_BG = {
   'clients3.google.com', 'clients2.google.com', 'connectivitycheck.gstatic.com', 'connectivitycheck.android.com',
   'captive.apple.com', 'msftconnecttest.com', 'msftncsi.com', 'time.apple.com', 'time.windows.com', 'time.nist.gov',
   'ntp.org', 'pool.ntp.org', 'time.google.com', 'time.cloudflare.com', 'stun.l.google.com', 'stun1.l.google.com', 'stun.qq.com', 'stun.miwifi.com',
+  'ntp.tencent.com', 'tpns.tencent.com', 'mirrors.cloud.tencent.com',
   'ocsp.apple.com', 'ocsp2.apple.com', 'ocsp.digicert.com', 'ocsp.godaddy.com', 'ocsp.sectigo.com',
   'crl3.digicert.com', 'crl.sectigo.com', 'crl.pki.goog',
   'metrics.icloud.com', 'bag.itunes.apple.com', 'init.itunes.apple.com',

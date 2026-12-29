@@ -229,14 +229,16 @@ lib_chk=$(awk -F'|' '
     t++
     if (!($4 in okc)) badc++
     if ($1 ~ /^v[0-9][0-9][0-9]$/) junk++
+    nn = split($5, dm, ",")
+    for (i = 1; i <= nn; i++) if (tolower(dm[i]) == "tencent.com") wide++
   }
-  END { printf "%d %d %d", t+0, badc+0, junk+0 }
+  END { printf "%d %d %d %d", t+0, badc+0, junk+0, wide+0 }
 ' /data/monitor/apps.tsv /data/monitor/custom-apps.tsv 2>/dev/null)
 set -- $lib_chk
-if [ "${1:-0}" -gt 100 ] && [ "${2:-0}" = "0" ] && [ "${3:-0}" = "0" ] && ! grep -qE '(yyb_crawl|icon_audit|audit_cats)\.sh' /etc/crontabs/root 2>/dev/null; then
-  emit 特征库 完整性 P2 1 0 "条目 $1，分类非法 0，垃圾 0，无后台污染任务"
+if [ "${1:-0}" -gt 100 ] && [ "${2:-0}" = "0" ] && [ "${3:-0}" = "0" ] && [ "${4:-0}" = "0" ] && ! grep -qE '(yyb_crawl|icon_audit|audit_cats)\.sh' /etc/crontabs/root 2>/dev/null; then
+  emit 特征库 完整性 P2 1 0 "条目 $1，分类非法 0，垃圾 0，泛域名 0，无后台污染任务"
 else
-  emit 特征库 完整性 P2 0 0 "条目 ${1:-0}，非法分类 ${2:-0}，垃圾 ${3:-0} 或残留采集 cron"
+  emit 特征库 完整性 P2 0 0 "条目 ${1:-0}，非法分类 ${2:-0}，垃圾 ${3:-0}，泛域名 ${4:-0} 或残留采集 cron"
 fi
 st_ok=1
 for sf in /data/monitor/termctl.sh /data/monitor/icon_auto.sh /data/monitor/play_sweep.sh /data/monitor/www/cgi-bin/qos /data/monitor/www/cgi-bin/fav; do
