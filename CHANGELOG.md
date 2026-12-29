@@ -1,0 +1,69 @@
+# 更新日志（CHANGELOG）
+
+本项目的版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)（`主版本.次版本.修订号`）。
+每个版本对应 GitHub **Releases** 页面上的一个发行版，正文与本文件一致；最新发行版见
+[Releases](https://github.com/kelvinhedell-afk/be7000-console/releases)。
+
+> 维护约定：**每次修复或更新都要写进本文件并同步到 Releases**。
+> 下一次改动先写进下面的「未发布」段，发版时把它改成版本号、升 `VERSION`、打 tag 并发布（步骤见 [docs/RELEASE.md](docs/RELEASE.md)）。
+
+## [未发布]
+
+（下一次改动写在这里，发版时移入对应版本段。）
+
+## [1.1.0] - 2026-12-30
+
+自 v1.0.0（2026-12-03 首发）以来的全部更新。**新增**：网站访问子模块、终端 7 天访问记录、APP 适配进度、终端搜索/管控、IPv6 归一、Rust 加速模块；**修复**：应用误识别、备份重复打包、流量账本与网关不一致、一批脚本缺陷；**优化**：首屏和切页卡顿、采集器 CPU 占用。
+
+### 新增
+
+- **行为管理 →「网站访问」子模块**：最近 7 天各终端访问的网站与域名，按域名聚合（次数、首次/最近访问时间、正在访问状态、今日流量、访问过的终端），支持按终端筛选、搜索、每 30 秒自动刷新；与终端模块联动（终端列表「正在访问」、终端详情「查看该终端的网站访问 →」）。
+- **「网站访问」双视图**：按终端（每台终端一张卡，列出其访问的网站）与按网站（每个网站列出访问过它的终端）两种视图切换；内置标题页缓存与 favicon 缓存（后台异步抓取、7 天过期，支持手动刷新），修复网站名缺失与图标旧缓存。
+- **终端详情 →「最近 7 天访问记录」**：按日期（最近 7 天，默认当天）查看该终端的应用/域名会话（开始/结束时间、状态、应用归属、流量），10 秒自动刷新；详情内新增「终端管理」（断网 / 一键限速 / 自定义限速）。
+- **终端页搜索**：按名称 / IP / MAC 过滤终端；终端页加「网站访问（近 7 天）→」入口按钮；窄屏下行为管理页签自动换行。
+- **特征库 →「APP 适配进度」框**：显示定时自动补缺是否在跑、上次运行时间、成功/失败数，正在适配的 APP（应用、分类、匹配商店、适配键、已耗时）与最近适配记录，每 6 秒自动刷新。
+- **规则添加的应用列表**：改为全量特征库（可搜索、默认前 300 个 + 显示全部，`user_` 新增/导入排最前），与特征库同源；进入页面时强制刷新。
+- **IPv6 隐私地址归并**：`visit_collect.lua` 学习并持久化 `/data/monitor/visits/ip6map.tsv`（`ipv6 → IPv4`，30 天），`visit_sites.lua` / `visit_sessions.lua` 输出前统一映射（含历史行），同一台手机不再被拆成 IPv4 + IPv6 两台终端（网站访问终端下拉不再出现 `2408:` 幽灵终端）。
+- **Rust 加速模块**（`rust/`，零第三方 crate，静态 `aarch64-unknown-linux-musl`，随 `device/root/bin/` 入库）：
+  - `be7000-metrics`：`/cgi-bin/metrics`（2 秒轮询 / 系统监控）的高频采集后端，CGI 优先 exec 二进制、失败回退 Lua；实测冷/热延迟 30ms 级、无 CPU 峰值。
+  - `be7000-ctmon`：`ctmon.sh` 常驻采集器迁到 Rust（去掉每 3 秒 fork awk）；`ctmon.sh` 有二进制则 exec，否则走原 shell 实现。实测 RSS 444 kB（旧 1008 kB）、CPU ≈0.6% 单核（旧 ≈4.6%）。
+  - 统一构建：`scripts/build-rust.sh` / `build-rust.ps1`（默认 `metrics ctmon`）；说明见 [docs/RUST_MIGRATION.md](docs/RUST_MIGRATION.md)。
+
+### 修复
+
+- **「常用 APP（TOP5）」误显示王者荣耀**：移除三个游戏条目里的公司级裸域 `tencent.com`；`pvp.qq.com`（prio 100）归 `honor_of_kings`、`gp.qq.com` 归和平精英、`cloud.tencent.com` 归 `svc_tencentcloud`；`ntp/tpns/mirrors.cloud.tencent.com` 列入后台域名；自检增加「TSV 不得出现裸 `tencent.com`」检查；`apps.js` 后台域名同步。
+- **ctmon 流量累计饱和**：BusyBox awk 的 `printf %d` 为 int32，单设备累计到 2,147,483,647 后增量恒为 0；Rust 版用 u64，切换后数值继续增长（修复前 `.194/.238/.94` 已饱和漏算）。
+- **备份重复打包**：`tar -T` 清单不再包含目录（`find -o ! -type d -print`），修复文件被重复打包 2~4 份、`p-monitor 374 项` 虚高；校验改为 `tar -tzf | wc -l` 与 `sort -u | wc -l` 对比。
+- **面板「校验时间」被刷新**：备份页默认只读 `verify.json`，点「重新核对」才重跑 12 项校验；修复页面挂载即 POST 全量校验导致时间跳到打开页面的时刻。
+- **QUIC 视频流量漏统计**：`visits` 兜底读 `/proc/net/nf_conntrack` 统计 UDP/443，并跳过 Clash 已统计的 UDP 会话避免重复；QUIC 以 `ip|sport|dst` 为键避免端口复用产生假峰值。
+- **「用户流量 Top8」只有 MB 级、网关却几 GB**：小米原厂硬件转发（`qca_nss_sfe/ppe/ecm`）绕过 netfilter；`acct.sh`/`rate.sh`/`clients`/`flow`/`live` 改读 `ctmon.sh` 的 conntrack 字节增量，`acct6.sh` 并入 `acct.sh` 后移除；Top8 与网关计数一致。
+- **「正在访问」只有 GitHub/Telegram / 全是 `ipw.cn`**：改用真实连接流量作访问记录（非 AdGuard DNS 日志），应用到域名的归属改为最长后缀（`apps.js` 与 `libmatch.lua` 同算法对拍 0 差异）；修复 CORS 预检毒化 uhttpd keep-alive 连接池导致的首屏 6–12 秒卡死（令牌走 `?k=`、不带头部、uhttpd `-k 1`）。
+- **crond 解析 `user root: parse error at 7` 后退出**：第 5 列星期 `7` 折为 `0`（`crond_guard.sh`），ensure.sh 与 cgi-auth.sh 双通道调用；为 `/etc/init.d/cron` 补 procd respawn；禁止 `killall -HUP crond`。
+- **策略规则改完不生效**：`policy.sh` 的 `iptables-restore` 文件不再用 `-N XQPOL`（已存在即整批回滚），改用 `:XQPOL -` 声明 + `-F` 清空。
+- **「设置备注」报 `invalid mac`**：`remark` CGI 同时合并 POST body 与 query 参数（body 优先）。
+- **删除自定义应用变成全删**：`user_*` 的 id 先过白名单再 `grep -v`，不再当正则执行。
+- **应用库分类/图标错乱根因**：移除 `yyb_crawl`/`icon_audit`/`audit_cats` 定时任务（抄相似推荐 / 推广位覆盖图标）；`apps` CGI 按包名合并去重并并集域名；`ifetch.sh` 只认精确包名；`libmeta.lua` 修复 `for key in next` 导致 iTunes 匹配全部静默失败、应用宝分类名映射错、搜索 JSON 里 `report_info` 超长 base64 撑爆截段、`/app/xxx` 脏行等问题；占位图 MD5 拉黑、`apps_list.lua` 检查 PNG 存在与 `iv` 版本号防旧图缓存。
+- **特征库搜索/导入**：Play 搜刮改为后台 sweep + 前端 `pending` 轮询（避免超时被杀）；支持 `list=hot/top/new/kw`；导入幂等、立即返回，图标走后台单工人队列；自检探针改用 `yyb top`（15 秒超时）。
+- **网站访问模块系列修复**（2026-12-29/30）：IPv6 终端合并、网站名与 favicon（fav CGI 后台抓取 + 域名级缓存 + 负缓存）、`sitename` 批量只读、站点 favicon 版本 `v=` 防旧图、规则添加特征同步。
+- **备份/恢复加固**：面板立即完整备份改为「先做周备再推 NAS」；修正 NAS 清理路径 `packs/packs` 404；恢复脚本端口模板、`docker run` 变量绑定、按 U 盘逐镜像展开防 OOM；备份/恢复审计修复 20+ 项；`@@USB@@` 标记保护。
+- **CGI 鉴权统一**：新增 `cgi-auth.sh`，25 个 CGI 未授权返回 401；修复 401 状态码与移动端脚本。
+- **一批架构审计修复**（2026-12-28）：备份/恢复加固、备份页同步状态、Crond 守卫、BusyBox awk/iptables-restore 兼容、policy/remark/apps/compose CGI、图标库清洗与分类修复。
+
+### 性能
+
+- **首屏 5~8 秒卡顿 / 切换左侧模块卡顿**：前端 `queue.js` 全局串行改为并发 4；`App.vue` 页面定义改为 `defineAsyncComponent`（按路由分包加载）；页面隐藏/切走时停止轮询（`onDeactivated` 清理定时器、`visibilitychange` 停 5 秒心跳并降频）；活动记录不再在概览常驻拉取；`fav` 改为后台抓取立即返回 404（`FAV_BG=1`），`sitename?list=a,b` 批量只读，避免慢 CGI 占满 uhttpd `-n 16` 槽位。
+- **Rust 化高频采集**：`metrics` 与 `ctmon` 迁 Rust（见上「Rust 加速模块」），常驻内存与 CPU 显著下降。
+
+### 文档与工程
+
+- 新增 `docs/RUST_MIGRATION.md`（迁移可行性、阶段记录、对拍与实测数据）、`docs/VISITS.md` §10/§11（网站访问、适配进度、首屏卡顿复盘）、`AGENTS.md` 已知坑表新增 8 条（应用误识别、IPv6 幽灵终端、规则添加、首屏卡顿等）。
+- 新增 `CHANGELOG.md`（本文件）、`docs/RELEASE.md`（发版流程）、`tools/release.ps1`（一键从 CHANGELOG 创建 GitHub Release）；`VERSION` / `install.sh` / `webui/package.json` 版本号统一为 `1.1.0`。
+
+## [1.0.0] - 2026-12-03
+
+首次发布。
+
+- 小米路由器（BE7000 等，aarch64，原厂 Docker）运维面板：容器/镜像/卷/网络/Compose、行为管理（终端、流量、上网记录、规则、特征库）、Clash 内嵌、工具（系统自检 57 项、备份与恢复）、设置。
+- 设备侧：POSIX sh + BusyBox + Lua + curl 单文件 CGI 与脚本；10 个功能模块、57 项每日自检、12 条定时任务；全模块分片备份 + 校验 + NAS/微信同步 + 三种恢复路径。
+- 文档：`AGENTS.md`（AI 入口、五阶段执行）、`docs/SSH.md`（开 SSH 两条路径）、`DEPLOY.md`、`ARCHITECTURE.md`、`BACKUP_RESTORE.md`、`SELFTEST.md`、`TROUBLESHOOTING.md`、`REFERENCES.md`。
+- 仓库说明：由 DSH（DeepSeek Harness）AI 编写，人只提供需求与授权。

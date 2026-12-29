@@ -88,6 +88,14 @@
 
 ---
 
+## 更新日志与发行版本
+
+- **当前版本：`v1.1.0`（2026-12-30）** —— 自 v1.0.0 以来新增「网站访问」子模块、终端 7 天访问记录、APP 适配进度、终端搜索/管控、IPv6 归一、Rust 加速模块（metrics + ctmon），修复应用误识别、备份重复打包、流量账本与网关不一致等问题。
+- **每次都写清楚**：所有修复与更新按版本记录在 **[CHANGELOG.md](CHANGELOG.md)**；每个版本同时发布到 GitHub **[Releases](https://github.com/kelvinhedell-afk/be7000-console/releases)**（发行说明 = CHANGELOG 对应版本段）。
+- 版本号遵循语义化版本；`VERSION`、`install.sh`、`webui/package.json` 三处保持一致。发版流程见 **[docs/RELEASE.md](docs/RELEASE.md)**（改了什么 → 写 CHANGELOG → 升版本 → 提交推送 → 打 tag / 建 Release → 核对页面）。
+
+---
+
 ## 它解决什么问题
 
 小米 BE7000 自带 Docker，是这几代小米路由器里少见的「能跑容器」的型号。但官方 App 只给你「容器开关」，其余全没有；社区里的 SimpleDocker 能管容器，却只有容器管理本身。
@@ -566,6 +574,8 @@ sh tools/build.sh                            # 同步到 device/v2 并给出部�
 
 升级前建议手动跑一次备份：`sh /data/monitor/backup.sh run`。
 
+**发版（维护者）**：每次修复/更新都要写进 [CHANGELOG.md](CHANGELOG.md)，升 `VERSION` 后提交推送，再按 [docs/RELEASE.md](docs/RELEASE.md) 打 tag 并创建 GitHub Release（`tools/release.ps1` 可一键完成）。
+
 ### 想改配置
 
 | 要改什么 | 改哪里 |
@@ -604,7 +614,9 @@ be7000-console/
 │   ├── SELFTEST.md           # 自检系统设计
 │   ├── TROUBLESHOOTING.md    # 排障
 │   ├── REFERENCES.md         # 参考来源与引用文案（每个做法的出处）
+│   ├── RELEASE.md            # 版本号与发版流程（CHANGELOG → tag → GitHub Release）
 │   └── screenshots/          # 真机截图
+├── CHANGELOG.md              # 更新日志（每个版本的修复与更新，与 Releases 同步）
 └── tools/build.sh            # 前端构建 + 同步到 device/v2
 ```
 

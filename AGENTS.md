@@ -206,6 +206,7 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 | 「正在访问」不对 / 首屏卡 6–12 秒 | [docs/VISITS.md](docs/VISITS.md)（真实流量数据源 + CORS 预检毒化复盘） |
 | 整体架构与数据流 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | 第三方资料与引用出处 | [docs/REFERENCES.md](docs/REFERENCES.md) |
+| 更新日志 / 版本号 / 发版流程 | [CHANGELOG.md](CHANGELOG.md) · [docs/RELEASE.md](docs/RELEASE.md) |
 | 改前端 | [webui/](webui/)（Vue3 + Vite，`pnpm build`） |
 | 改设备脚本 | [device/root/](device/root/) 与 [device/www/cgi-bin/](device/www/cgi-bin/) |
 | Rust 加速模块（metrics、ctmon 等）/ 交叉编译 | [docs/RUST_MIGRATION.md](docs/RUST_MIGRATION.md) |
@@ -218,6 +219,7 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 - `/etc` 是 **ramfs**：任何对 `/etc` 的修改都要靠 `/data/ssh_persist/init.sh` 或 cron 在每次开机重打。
 - 前端改完要 `pnpm build`，把 `dist/index.html` 与 `dist/assets/*` **同批**部署到 `/data/monitor/v2/`，再 `docker cp` 进容器（`tools/build.sh` 有示例）。
 - 提交前跑一次自检：`sh /data/monitor/selftest.sh`，通过率必须回到 100%。
+- **每次修复/更新都要写进 `CHANGELOG.md`**（按 新增/修复/性能/文档 归类，写清现象+根因+修法）并同步到 GitHub Releases；发新版本时把 `VERSION`、`install.sh`、`webui/package.json` 一起升级，按 [docs/RELEASE.md](docs/RELEASE.md) 打 tag / 建 Release（`tools/release.ps1`）。**不要只提交代码不改更新说明与发行版本。**
 
 ---
 
