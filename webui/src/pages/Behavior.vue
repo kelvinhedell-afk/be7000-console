@@ -46,6 +46,8 @@ const scanQ = ref('')
 const scanItems = ref([])
 const scanSel = ref({})
 const scanBusy = ref(false)
+let scanPollSeq = 0
+let scanPollTimer = null
 const scanMsg = ref('')
 const scanLimit = ref(5000)
 const scanHideHave = ref(true)
@@ -838,6 +840,8 @@ async function scanSearch() {
   const kw = scanQ.value.trim()
   const useKw = scanMode.value === 'kw' && !!kw
   const listMode = scanMode.value === 'kw' ? 'hot' : scanMode.value
+  const pollSeq = ++scanPollSeq
+  if (scanPollTimer) { clearTimeout(scanPollTimer); scanPollTimer = null }
   scanBusy.value = true
   scanItems.value = []
   scanSel.value = {}
@@ -848,7 +852,18 @@ async function scanSearch() {
   try {
     const qs = new URLSearchParams({ action: 'search', src: scanSrc.value, limit: String(scanLimit.value) })
     if (useKw) { qs.set('q', kw); qs.set('list', 'kw') } else { qs.set('list', listMode) }
-    const d = await qcg('/appsearch?' + qs.toString(), 300000)
+    let d = await qcg('/appsearch?' + qs.toString(), 300000)
+    // Play 全量在设备端后台搜刮（3~5 分钟），期间接口返回 pending，前端每 5 秒轮询同一 URL，命中缓存即返回列表
+    let polls = 0
+    while (d && d.pending && pollSeq === scanPollSeq && polls < 150) {
+      scanMsg.value = d.msg || '正在后台搜刮 Google Play，完成后自动显示…'
+      scanBusy.value = true
+      await new Promise(resolve => { scanPollTimer = setTimeout(resolve, 5000) })
+      if (pollSeq !== scanPollSeq) return
+      d = await qcg('/appsearch?' + qs.toString(), 60000)
+      polls++
+    }
+    if (pollSeq !== scanPollSeq) return
     if (d && d.ok === false) { scanMsg.value = d.msg || '搜索失败'; return }
     const items = (d && d.items) || []
     scanItems.value = items
@@ -1905,7 +1920,7 @@ watch(tab, v => {
                 <option value="kw">关键词搜索（多个词用空格分隔）</option>
               </template>
               <template v-else>
-                <option value="hot">热门全量（分类+热词，约 2000~2400 个，首次约 2~3 分钟）</option>
+                <option value="hot">热门全量（分类+热词，约 2000~2400 个，首次约 3~5 分钟）</option>
                 <option value="top">热门精选（核心分类，约 310 个，首次约 30 秒）</option>
                 <option value="top">热门精选（23 个核心分类，约 800 个）</option>
                 <option value="new">新品与效率精选（约 300 个）</option>
@@ -1920,7 +1935,7 @@ watch(tab, v => {
               <option :value="2000">上限 2000 条</option>
               <option :value="5000">{{ scanSrc === 'play' ? '尽量全部（数千，上限 5000）' : '全部（约 2100 个，上限 5000）' }}</option>
             </select>
-            <button class="btn btn-primary" :disabled="scanBusy" @click="scanSearch">{{ scanBusy ? (scanSrc === 'play' ? (scanMode === 'kw' ? '搜索中…（约 10~20 秒）' : (scanMode === 'hot' ? '搜索中…（首次全量约 2~3 分钟，缓存后秒开）' : '搜索中…（首次约 30 秒，缓存后秒开）')) : (scanMode === 'hot' ? '搜索中…（全量约 15 秒）' : '搜索中…')) : '搜索' }}</button>
+<button class="btn btn-primary" :disabled="scanBusy" @click="scanSearch">{{ scanBusy ? (scanSrc === 'play' ? (scanMode === 'kw' ? '搜索中…（约 10~20 秒）' : (scanMode === 'hot' ? '搜索中…（首次全量约 3~5 分钟，缓存后秒开）' : '搜索中…（首次约 30 秒，缓存后秒开）')) : (scanMode === 'hot' ? '搜索中…（全量约 15 秒）' : '搜索中…')) : '搜索' }}</button>
           </div>
           <div v-if="scanMsg" class="text-[12px] text-signal">{{ scanMsg }}</div>
 
@@ -1966,7 +1981,7 @@ watch(tab, v => {
               </div>
             </div>
           </div>
-          <div v-else-if="!scanBusy" class="text-[12px] text-faint">选择来源和模式后点「搜索」。应用宝默认「热门全量」约 15 秒搜出约 2100 个去重手机应用；Google Play「热门全量」首次约 2~3 分钟（结果缓存 20 分钟，再次搜索秒开），均可搜出数千去重应用。已收录的默认自动隐藏。</div>
+          <div v-else-if="!scanBusy" class="text-[12px] text-faint">选择来源和模式后点「搜索」。应用宝默认「热门全量」约 15 秒搜出约 2100 个去重手机应用；Google Play「热门全量」首次约 3~5 分钟（后台搜刮、页面自动等待，结果缓存 20 分钟，再次搜索秒开），均可搜出数千去重应用。已收录的默认自动隐藏。</div>
         </div>
       </div>
 

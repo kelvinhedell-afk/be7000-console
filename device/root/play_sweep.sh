@@ -174,7 +174,9 @@ dl_one() {
     fi
     sz=0
     [ -f "$out" ] && sz=$(wc -c < "$out" 2>/dev/null)
-    [ "${sz:-0}" -gt 100000 ] && break
+    # 有时代理节点返回 100KB+ 的页面壳但没有应用数据（packageid / details?id= 都为 0），
+    # 只按大小判断会把空壳当成功解析出 0 条；必须同时有应用数据标记才认为有效。
+    if [ "${sz:-0}" -gt 100000 ] && grep -q -e 'packageid' -e '/store/apps/details' "$out" 2>/dev/null; then break; fi
     t=$((t + 1))
   done
 }

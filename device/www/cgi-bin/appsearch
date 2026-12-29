@@ -344,8 +344,46 @@ if [ "$action" = "search" ]; then
     refresh=$(urldecode "$(param refresh)" | tr -cd '01')
     [ -z "$refresh" ] && refresh=0
 
-    # 给全量搜刮留出最长 110 秒（正常 hot 首次 35~55s，缓存命中 <0.1s；top 6~12s）
-    timeout -t 170 sh /data/monitor/play_sweep.sh "$list" "$kwq" "$PLIM" "$refresh" 2>/dev/null | awk -F'\t' 'BEGIN{OFS="\t"} NF>=3 { print $1, $2, $3, $4 }' > "$TMP/rows.tsv"
+    # Play 全量搜刮实测 4~5 分钟（hot 约 220 个 URL），超过 uhttpd/浏览器等待上限。
+    # 只读缓存：未命中就起后台任务并返回 pending，前端每 5 秒轮询同一 URL，完成后命中缓存秒回。
+    kkey=$(printf 'v3|%s|%s' "$list" "$kwq" | md5sum | cut -c1-12)
+    CACHE="/tmp/.play_sweep_cache_${kkey}.tsv"
+    LOCK="/tmp/.play_sweep_lock_${kkey}.lock"
+    fresh=0
+    if [ "$refresh" != "1" ] && [ -s "$CACHE" ]; then
+      mt=$(date -r "$CACHE" +%s 2>/dev/null || echo 0)
+      nt=$(date +%s)
+      [ "$mt" -gt 0 ] && [ $((nt - mt)) -ge 0 ] && [ $((nt - mt)) -lt 1200 ] && fresh=1
+    fi
+    if [ "$fresh" != "1" ]; then
+      running=0
+      if [ -d "$LOCK" ]; then
+        lpid=$(cat "$LOCK/pid" 2>/dev/null || echo "")
+        [ -n "$lpid" ] && kill -0 "$lpid" 2>/dev/null && running=1
+      fi
+      if [ "$running" != "1" ]; then
+        # 首次发起（不刷新旧缓存）：后台搜刮，脱离 CGI 生命周期
+        ( sh /data/monitor/play_sweep.sh "$list" "$kwq" "$PLIM" 0 ) </dev/null >/dev/null 2>&1 &
+        # 极快返回的场景（top 缓存/失败）稍等片刻再探
+        sleep 2
+        if [ -s "$CACHE" ]; then
+          mt=$(date -r "$CACHE" +%s 2>/dev/null || echo 0)
+          nt2=$(date +%s)
+          [ "$mt" -gt 0 ] && [ $((nt2 - mt)) -ge 0 ] && [ $((nt2 - mt)) -lt 1200 ] && fresh=1
+        fi
+      fi
+      if [ "$fresh" != "1" ]; then
+        rm -rf "$TMP" "$TMP.meta"
+        case "$list" in
+          hot) pmsg='正在后台搜刮 Google Play 热门全量（首次约 3~5 分钟，完成后自动显示）…' ;;
+          top) pmsg='正在后台获取 Google Play 精选榜（约 30 秒，完成后自动显示）…' ;;
+          *)   pmsg='正在后台搜索 Google Play（约 10~30 秒，完成后自动显示）…' ;;
+        esac
+        printf '{"ok":false,"pending":true,"msg":"%s"}' "$pmsg"
+        exit 0
+      fi
+    fi
+    timeout -t 30 sh /data/monitor/play_sweep.sh "$list" "$kwq" "$PLIM" 0 2>/dev/null | awk -F'\t' 'BEGIN{OFS="\t"} NF>=3 { print $1, $2, $3, $4 }' > "$TMP/rows.tsv"
     if [ ! -s "$TMP/rows.tsv" ]; then
       rm -rf "$TMP" "$TMP.meta"
       printf '{"ok":false,"msg":"Play 未抓到应用列表（请检查 Clash 代理节点连通性，稍后重试或先搜关键词）"}'
