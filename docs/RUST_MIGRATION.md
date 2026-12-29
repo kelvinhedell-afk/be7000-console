@@ -1,10 +1,10 @@
-# Rust 渐进迁移
+﻿# Rust 渐进迁移
 
 本项目没有 Rust 运行时。设备侧仍由 uhttpd/BusyBox 提供 CGI 与 cron 编排，因此 Rust 按独立静态二进制逐个接入，保留原 shell 处理器作为回退。
 
 ## 已落地：metrics CGI（2026-12-30 实测）
 
-- 源码 `rust/metrics/`（约 230 行，零第三方 crate）；预编译产物随仓库发布在 `device/root/bin/be7000-metrics`（aarch64 ELF 静态、无 interp，399,672 B，md5 `102d79db20a1b301510712c70096d15d`）。
+- 源码 `rust/metrics/`（约 230 行，零第三方 crate）；预编译产物随仓库发布在 `device/root/bin/be7000-metrics`（aarch64 ELF 静态、无 interp，399,896 B，md5 `52a8cd2690d6937c0b4f35170e6672d4`）。
 - `device/www/cgi-bin/metrics` 由 shell 负责 CORS/OPTIONS/鉴权/响应头；二进制输出先收进变量、校验首尾为 `{`…`}` 再输出，不合格或二进制不存在时**回退 awk 实现**（实测把二进制换成 `echo garbage`，仍返回 874 B 的 awk JSON；只 `exec` 的话坏二进制会直接返回坏 JSON）。
 - 实测（15 次 HTTP 采样，2026-12-30，路由器本机走 `:9002/cgi-bin/metrics?k=`）：
   - shell 版：min 98.0 / 中位 158.6 / max 176.1 ms

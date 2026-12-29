@@ -37,6 +37,9 @@ FILENAME == "/proc/stat" {
 FILENAME == "/proc/meminfo" {
   if ($1 == "MemTotal:") mt = $2
   else if ($1 == "MemAvailable:") ma = $2
+  else if ($1 == "MemFree:") mf = $2
+  else if ($1 == "Buffers:") mb = $2
+  else if ($1 == "Cached:") mc = $2
   else if ($1 == "SwapTotal:") st = $2
   else if ($1 == "SwapFree:") sf = $2
   next
@@ -63,7 +66,7 @@ FILENAME ~ /thermal_zone.*\/temp$/ {
 }
 END {
   printf "{\"cpu\":{\"total\":%d,\"idle\":%d}", ct0, ci0;
-  printf ",\"mem\":{\"total\":%d,\"available\":%d,\"swap_total\":%d,\"swap_free\":%d}", mt, ma, st, sf;
+  printf ",\"mem\":{\"total\":%d,\"available\":%d,\"free\":%d,\"buffers\":%d,\"cached\":%d,\"swap_total\":%d,\"swap_free\":%d}", mt, ma, mf, mb, mc, st, sf;
   printf ",\"load\":{\"l1\":%s,\"l5\":%s,\"l15\":%s,\"run\":%s,\"procs\":%s}", l1, l5, l15, runp, allp;
   printf ",\"uptime\":%d", up;
   printf ",\"disk\":{\"r\":%s,\"w\":%s}", dr, dw;

@@ -212,9 +212,13 @@ async function tick() {
       }
       prevCpu = { total: d.cpu.total, idle: d.cpu.idle }
       prevCores = d.cores ? d.cores.map(c => ({ total: c.total, idle: c.idle })) : null
-      memUsed.value = (d.mem.total - d.mem.available) / 1024
+      // 与小米路由器系统页面同口径：已用 = 总内存 − 空闲 − Buffers − Cached（可回收 Slab 仍算已用）
+      const mUsed = typeof d.mem.free === 'number' && typeof d.mem.buffers === 'number' && typeof d.mem.cached === 'number'
+        ? d.mem.total - d.mem.free - d.mem.buffers - d.mem.cached
+        : d.mem.total - d.mem.available
+      memUsed.value = mUsed / 1024
       memTotal.value = d.mem.total / 1024
-      const mp = memTotal.value > 0 ? (1 - d.mem.available / d.mem.total) * 100 : 0
+      const mp = d.mem.total > 0 ? (mUsed / d.mem.total) * 100 : 0
       memSamples.value.push(mp)
       if (memSamples.value.length > 60) memSamples.value.shift()
       temp.value = d.temp

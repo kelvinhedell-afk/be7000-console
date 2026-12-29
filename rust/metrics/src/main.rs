@@ -198,7 +198,7 @@ fn metrics_json() -> String {
 
     format!(
         "{{\"cpu\":{{\"total\":{},\"idle\":{}}},\
-         \"mem\":{{\"total\":{},\"available\":{},\"swap_total\":{},\"swap_free\":{}}},\
+         \"mem\":{{\"total\":{},\"available\":{},\"free\":{},\"buffers\":{},\"cached\":{},\"swap_total\":{},\"swap_free\":{}}},\
          \"load\":{{\"l1\":{},\"l5\":{},\"l15\":{},\"run\":{},\"procs\":{}}},\
          \"uptime\":{},\"disk\":{{\"r\":{},\"w\":{}}},\"temp\":{}{},\
          \"cores\":[{}],\"temps\":[{}],\"ctr\":{{{}}}}}",
@@ -206,6 +206,9 @@ fn metrics_json() -> String {
         aggregate.idle,
         mem.get("MemTotal").copied().unwrap_or(0),
         mem.get("MemAvailable").copied().unwrap_or(0),
+        mem.get("MemFree").copied().unwrap_or(0),
+        mem.get("Buffers").copied().unwrap_or(0),
+        mem.get("Cached").copied().unwrap_or(0),
         mem.get("SwapTotal").copied().unwrap_or(0),
         mem.get("SwapFree").copied().unwrap_or(0),
         load_value(0),
