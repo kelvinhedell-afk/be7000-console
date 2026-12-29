@@ -87,7 +87,7 @@ Rust 渐进迁移及当前 `metrics` 试点见 [RUST_MIGRATION.md](RUST_MIGRATIO
 | `*/5` | `docker-guard.sh` | 容器守护 |
 | `*/5` | `ctmon.sh` | 逐设备流量计量（conntrack，含 IPv6；已取代 iptables XQ 链与 acct6.sh） |
 | `30 5` | `recat.sh all 120` | 特征库分类按包名校准（每日限量 120 项，`lib_overrides.tsv` 人工锁优先） |
-| `10 6` | `selftest.sh` | 每日自检（55 项） |
+| `10 6` | `selftest.sh` | 每日自检（57 项） |
 | `*/15` | `miot.sh 4` | 米家设备同步 |
 | `35 3` | `backup.sh run` | 每日备份 → U 盘 → NAS |
 

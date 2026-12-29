@@ -214,6 +214,7 @@ probe 行为 clients      P0 '/cgi-bin/clients?action=clients' 'ip'
 probe 行为 policy       P2 '/cgi-bin/policy?action=list' ''
 probe 行为 apps         P1 '/cgi-bin/apps' 'id'
 probe 行为 iconfetch    P2 '/cgi-bin/iconfetch?action=status' 'have'
+probe 行为 qos          P2 '/cgi-bin/qos?action=status' 'smart'
 probe 行为 iconsrc      P3 '/cgi-bin/iconsrc' 'src'
 probe 行为 devnames     P2 '/cgi-bin/devnames' 'devices'
 probe 行为 remark       P3 '/cgi-bin/remark?action=list' 'remarks'
@@ -236,6 +237,17 @@ if [ "${1:-0}" -gt 100 ] && [ "${2:-0}" = "0" ] && [ "${3:-0}" = "0" ] && ! grep
   emit 特征库 完整性 P2 1 0 "条目 $1，分类非法 0，垃圾 0，无后台污染任务"
 else
   emit 特征库 完整性 P2 0 0 "条目 ${1:-0}，非法分类 ${2:-0}，垃圾 ${3:-0} 或残留采集 cron"
+fi
+st_ok=1
+for sf in /data/monitor/termctl.sh /data/monitor/icon_auto.sh /data/monitor/play_sweep.sh /data/monitor/www/cgi-bin/qos /data/monitor/www/cgi-bin/fav; do
+  [ -x "$sf" ] || st_ok=0
+  sh -n "$sf" 2>/dev/null || st_ok=0
+done
+F=/data/monitor/play_parse.lua lua -e 'assert(loadfile(os.getenv("F")))' >/dev/null 2>&1 || st_ok=0
+if [ "$st_ok" = "1" ]; then
+  emit 功能脚本 完整性 P2 1 0 "限速/断网、自动图标、商店搜刮、站点图标脚本语法正常"
+else
+  emit 功能脚本 完整性 P2 0 0 "功能脚本缺失或语法错误"
 fi
 probe 设置 systeminfo   P1 "$API/api/system/info" 'HostName'
 

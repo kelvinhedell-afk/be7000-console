@@ -74,8 +74,8 @@ q=$(param q)
 list=$(urldecode "$(param list)")
 cat=$(urldecode "$(param cat)")
 LIMIT=$(urldecode "$(param limit)")
-case "$LIMIT" in ""|*[!0-9]*) LIMIT=2000 ;; esac
-[ "$LIMIT" -lt 1 ] && LIMIT=2000
+case "$LIMIT" in ""|*[!0-9]*) LIMIT=5000 ;; esac
+[ "$LIMIT" -lt 1 ] && LIMIT=5000
 [ "$LIMIT" -gt 5000 ] && LIMIT=5000
 
 # 单进程 awk：一次读入库表建立包名/id/规范化名称索引，再逐行计算 have 与 JSON（绝不循环 fork 子进程）
@@ -155,7 +155,7 @@ if [ "$action" = "import" ]; then
   D=/tmp/appimp.$$
   rm -rf "$D"; mkdir -p "$D/url"
   LOCK=/tmp/.appimp.lock
-  trap 'rm -rf "$D"; rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
+  trap 'rm -rf "$D"; rmdir "$LOCK" 2>/dev/null; exit 1' INT TERM HUP
 
   printf '%s' "$items" | tr ';' '\n' > "$D/raw.txt"
   # 单次 awk 解析 + 初筛（库内查重 + 批次内去重 + 字符净化 + 域名补全）
@@ -303,6 +303,8 @@ if [ "$action" = "import" ]; then
   n=$(awk -F'|' 'END{print NR}' "$APPS")
   m=$(awk -F'|' 'END{print NR}' "$CUSTOM")
   have=$(ls "$ICONS"/*.png 2>/dev/null | wc -l | tr -d ' ')
+  rm -rf "$D"
+  rmdir "$LOCK" 2>/dev/null
   printf '{"ok":true,"total":%s,"custom":%s,"have":%s,"added":%s,"skipped":%s,"queued":%s}' "$n" "$m" "${have:-0}" "$added" "$skipped" "$added"
   exit 0
 fi
@@ -311,83 +313,50 @@ if [ "$action" = "search" ]; then
   TMP=/tmp/aps.$$
   rm -rf "$TMP" "$TMP.meta"
   mkdir -p "$TMP" "$TMP.meta"
-  trap 'rm -rf "$TMP" "$TMP.meta"' EXIT INT TERM
+  trap 'rm -rf "$TMP" "$TMP.meta"; exit 1' INT TERM
 
   if [ "$src" = "yyb" ]; then
     case "$list" in hot|top|new|kw) ;; *) list="hot" ;; esac
     kwq=$(urldecode "$q" | cut -c1-200)
     sh /data/monitor/yyb_sweep.sh "$list" "$kwq" "$LIMIT" 2>/dev/null | awk -F'\t' 'BEGIN{OFS="\t"} NF>=4 { print $1, $2, $3, $4 }' > "$TMP/rows.tsv"
     emit_file "$TMP/rows.tsv" "yyb" "$LIMIT"
+    rm -rf "$TMP" "$TMP.meta"
     exit 0
   fi
 
   if [ "$src" = "play" ]; then
-    MPORT=$(awk -F'[:[:space:]]+' '/^[[:space:]]*mixed-port:/ {print $2; exit}' /data/ShellCrash/config.yaml 2>/dev/null)
-    case "$MPORT" in ''|*[!0-9]*) MPORT=7890 ;; esac
-    PROXY="-x http://127.0.0.1:$MPORT"
-    kwq=$(urldecode "$q" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-    PLIM=$LIMIT
-    [ "$PLIM" -gt 160 ] && PLIM=160
-    [ "$PLIM" -lt 20 ] && PLIM=20
-
-    i=0
-    if [ "$list" = "kw" ] && [ -n "$kwq" ]; then
-      kws=$(printf '%s' "$kwq" | tr '，、；;' '   ' | awk '{ n=0; for(i=1;i<=NF;i++) if(length($i)>0 && n<6) n++ ; for(i=1;i<=n;i++) print $i }')
-      for kw in $kws; do
-        i=$((i + 1))
-        curl $PROXY -sL -m 25 -A "Mozilla/5.0" -G --data-urlencode "q=$kw" -o "$TMP/p$i.html" "https://play.google.com/store/search?c=apps&hl=zh_CN&gl=CN" 2>/dev/null &
-        [ $((i % 4)) -eq 0 ] && wait
-      done
-      wait
-    elif [ "$list" = "new" ]; then
-      curl $PROXY -sL -m 25 -A "Mozilla/5.0" -o "$TMP/p1.html" "https://play.google.com/store/apps?hl=zh_CN&gl=CN" &
-      curl $PROXY -sL -m 25 -A "Mozilla/5.0" -o "$TMP/p2.html" "https://play.google.com/store/apps/category/TOOLS?hl=zh_CN&gl=CN" &
-      curl $PROXY -sL -m 25 -A "Mozilla/5.0" -o "$TMP/p3.html" "https://play.google.com/store/apps/category/PRODUCTIVITY?hl=zh_CN&gl=CN" &
-      wait
-    else
-      curl $PROXY -sL -m 25 -A "Mozilla/5.0" -o "$TMP/p0.html" "https://play.google.com/store/apps?hl=zh_CN&gl=CN" &
-      j=0
-      for c in TOOLS GAME SOCIAL ENTERTAINMENT VIDEO_PLAYERS MUSIC_AND_AUDIO SHOPPING FINANCE PRODUCTIVITY COMMUNICATION; do
-        j=$((j + 1))
-        curl $PROXY -sL -m 25 -A "Mozilla/5.0" -o "$TMP/pc$j.html" "https://play.google.com/store/apps/category/$c?hl=zh_CN&gl=CN" &
-        [ $((j % 4)) -eq 0 ] && wait
-      done
-      wait
+    kwq=$(urldecode "$q" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | cut -c1-300)
+    case "$list" in
+      top|new|kw) ;;
+      hot) [ -n "$kwq" ] && list="kw" ;;
+      *) if [ -n "$kwq" ]; then list="kw"; else list="hot"; fi ;;
+    esac
+    # list 为空字符串或默认 hot 时若显式传了 q 且 list 非 hot 则尊重显式 list；前端关键词模式传 list=kw
+    if [ -n "$kwq" ] && [ "$list" = "hot" ]; then
+      # 仅当 query 非空且前端未显式指定 hot/top/new 时才转 kw；这里检查原始 list 参数
+      orig_list=$(urldecode "$(param list)")
+      case "$orig_list" in hot|top|new) ;; *) list="kw" ;; esac
     fi
-    cat "$TMP"/*.html > "$TMP/all.html" 2>/dev/null
-    rm -f "$TMP"/*.html
-    grep -o 'id=[A-Za-z0-9_.]*' "$TMP/all.html" 2>/dev/null | sed 's/^id=//' \
-      | grep '^[A-Za-z][A-Za-z0-9_]*\.[A-Za-z0-9_.]*$' \
-      | awk '!seen[$1]++' | head -n "$PLIM" > "$TMP/pkgs.txt"
-    rm -f "$TMP/all.html"
-    if [ ! -s "$TMP/pkgs.txt" ]; then
-      printf '{"ok":false,"msg":"Play 未抓到应用列表（请检查 Clash 节点与代理连通性）"}'
+    PLIM=$LIMIT
+    case "$PLIM" in ''|*[!0-9]*) PLIM=5000 ;; esac
+    [ "$PLIM" -lt 20 ] && PLIM=20
+    [ "$PLIM" -gt 5000 ] && PLIM=5000
+    refresh=$(urldecode "$(param refresh)" | tr -cd '01')
+    [ -z "$refresh" ] && refresh=0
+
+    # 给全量搜刮留出最长 110 秒（正常 hot 首次 35~55s，缓存命中 <0.1s；top 6~12s）
+    timeout -t 170 sh /data/monitor/play_sweep.sh "$list" "$kwq" "$PLIM" "$refresh" 2>/dev/null | awk -F'\t' 'BEGIN{OFS="\t"} NF>=3 { print $1, $2, $3, $4 }' > "$TMP/rows.tsv"
+    if [ ! -s "$TMP/rows.tsv" ]; then
+      rm -rf "$TMP" "$TMP.meta"
+      printf '{"ok":false,"msg":"Play 未抓到应用列表（请检查 Clash 代理节点连通性，稍后重试或先搜关键词）"}'
       exit 0
     fi
-    n=0
-    for p in $(cat "$TMP/pkgs.txt"); do
-      (
-        m=$(timeout -t 22 /data/monitor/appmeta.sh "$p" 2>/dev/null)
-        [ -n "$m" ] && printf '%s\n' "$m" > "$TMP.meta/$p.tsv"
-      ) &
-      n=$((n + 1))
-      [ $((n % 10)) -eq 0 ] && wait
-    done
-    wait
-    awk -F'\t' -v md="$TMP.meta" '
-      NF >= 1 && $1 != "" {
-        f = md "/" $1 ".tsv"
-        while ((getline line < f) > 0) {
-          m = split(line, a, "\t")
-          if (m >= 4) printf "%s\t%s\t%s\t%s\n", a[1], a[2], a[4], a[3]
-        }
-        close(f)
-      }
-    ' "$TMP/pkgs.txt" > "$TMP/rows.tsv"
     emit_file "$TMP/rows.tsv" "play" "$PLIM"
+    rm -rf "$TMP" "$TMP.meta"
     exit 0
   fi
 
+  rm -rf "$TMP" "$TMP.meta"
   printf '{"ok":false,"msg":"bad src"}'
   exit 0
 fi

@@ -147,55 +147,15 @@ else
     while iptables -t nat -D PREROUTING -s 192.168.31.0/24 -p tcp --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null; do :; done
 fi
 
-if [ -f /data/monitor/blocked_clients ]; then
-    while read -r ip; do
-        case "$ip" in *[!0-9.]*|*.*.*.*.*|"") continue ;; esac
-        iptables -C FORWARD -s "$ip" -m comment --comment xq-block -j DROP 2>/dev/null || \
-            iptables -I FORWARD 1 -s "$ip" -m comment --comment xq-block -j DROP 2>/dev/null
-    done < /data/monitor/blocked_clients
+# 终端断网 / 限速规则恢复（termctl.sh 管理 XQBLK/XQOS_IN 及 SKIP_HWNAT4QOS 与 br-lan/br-miot HTB，重刷幂等）
+if [ -f /data/monitor/termctl.sh ]; then
+    sh /data/monitor/termctl.sh apply >/dev/null 2>&1 || true
 fi
 
-if [ -f /data/monitor/icon_auto ]; then
-    # 只给「缺图标」的条目补缺（覆盖 apps + custom + svc_* 服务卡），游标轮转避免卡在抓不到的条目上，绝不 force 覆盖已有图
-    # 用单进程 Lua 判文件大小（避免每 10 分钟 fork 2143 次 wc），每轮最多补 4 个、单个超时 15s（最坏 60s，远小于 10 分钟周期）
-    if [ ! -d /tmp/.iconfix_all.lock ] && mkdir /tmp/.icon_auto_run.lock 2>/dev/null; then
-        IM=$(lua -e '
-          local d = "/data/monitor/www/icons/"
-          local seen = {}
-          local out = {}
-          local function scan(fn, col)
-            local f = io.open(fn, "r")
-            if not f then return end
-            for line in f:lines() do
-              local id = (line:match("^([^|]+)|") or "")
-              if col == 2 and line:sub(1, 5) == "@app|" then id = line:match("^@app|([^|]+)|") or "" end
-              if id ~= "" and id:match("^[A-Za-z0-9_.-]+$") and not seen[id] then
-                seen[id] = true
-                local g = io.open(d .. id .. ".png", "rb")
-                local sz = 0
-                if g then sz = g:seek("end", 0) or 0; g:close() end
-                if sz <= 40 then out[#out + 1] = id end
-              end
-            end
-            f:close()
-          end
-          scan("/data/monitor/apps.tsv", 1)
-          scan("/data/monitor/custom-apps.tsv", 1)
-          scan("/data/monitor/app_domains.tsv", 2)
-          io.write(table.concat(out, "\n"))
-        ' 2>/dev/null)
-        mcnt=$(printf '%s\n' "$IM" | grep -c . 2>/dev/null || echo 0)
-        if [ "$mcnt" -gt 0 ]; then
-            off=$(cat /tmp/.icon_auto_off 2>/dev/null || echo 0)
-            case "$off" in ''|*[!0-9]*) off=0 ;; esac
-            [ "$off" -ge "$mcnt" ] && off=0
-            IDS=$(printf '%s\n' "$IM" | awk -v s="$off" -v l=4 'NR > s { print; c++; if (c >= l) exit }')
-            for id in $IDS; do
-                [ -z "$id" ] && continue
-                timeout -t 15 /data/monitor/ifetch.sh "$id" >/dev/null 2>&1
-            done
-            echo "$(( (off + 4) % mcnt ))" > /tmp/.icon_auto_off
-        fi
-        rmdir /tmp/.icon_auto_run.lock 2>/dev/null || true
+# 自动补缺失图标默认开启（未被用户手动关闭时维持 icon_auto 标志），后台跑不阻塞 ensure
+if [ ! -f /data/monitor/.icon_auto_manual_off ]; then
+    touch /data/monitor/icon_auto 2>/dev/null
+    if [ -f /data/monitor/icon_auto.sh ]; then
+        ( sh /data/monitor/icon_auto.sh >/tmp/icon_auto_ensure.log 2>&1 & )
     fi
 fi

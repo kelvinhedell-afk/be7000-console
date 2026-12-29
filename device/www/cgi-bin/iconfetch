@@ -58,9 +58,14 @@ progress='{"running":false,"done":0,"total":0,"changed":0,"same":0,"fail":0}'
 [ -f "$MON/iconfix/progress.json" ] && progress=$(head -1 "$MON/iconfix/progress.json")
 
 if [ "$action" = "status" ]; then
-  auto=0; [ -f "$FLAG" ] && auto=1
-  running=$(printf '%s' "$progress" | sed -n 's/.*"running":\([a-z]*\).*/\1/p')
-  if [ "$running" = "true" ] && ! ps w | grep -q '[i]confi[x].sh'; then running=false; fi
+  # 自动补缺默认开启：只要未被用户显式手动关闭（存在 .icon_auto_manual_off），auto 即为 true
+  auto=0
+  if [ ! -f "$MON/.icon_auto_manual_off" ]; then
+    [ -f "$FLAG" ] || touch "$FLAG" 2>/dev/null
+    auto=1
+  fi
+  running=false
+  if ps w | grep -qE '[i]confi[x].sh|[i]con_auto.s[h] --full'; then running=true; fi
   [ "$running" = "true" ] && r=true || r=false
   p_done=$(printf '%s' "$progress" | sed -n 's/.*"done":\([0-9]*\).*/\1/p'); [ -z "$p_done" ] && p_done=0
   p_total=$(printf '%s' "$progress" | sed -n 's/.*"total":\([0-9]*\).*/\1/p'); [ -z "$p_total" ] && p_total=0
@@ -72,8 +77,16 @@ if [ "$action" = "status" ]; then
 fi
 
 if [ "$action" = "auto" ]; then
-  if [ "$on" = "1" ]; then touch "$FLAG"; else rm -f "$FLAG"; fi
-  auto=0; [ -f "$FLAG" ] && auto=1
+  if [ "$on" = "1" ]; then
+    rm -f "$MON/.icon_auto_manual_off"
+    touch "$FLAG" 2>/dev/null
+    # 打开开关立即后台跑一轮补缺（含域名 favicon 预热）
+    ( sh "$MON/icon_auto.sh" >/tmp/icon_auto_manual.log 2>&1 & )
+  else
+    touch "$MON/.icon_auto_manual_off" 2>/dev/null
+    rm -f "$FLAG" 2>/dev/null
+  fi
+  auto=0; [ -f "$FLAG" ] && [ ! -f "$MON/.icon_auto_manual_off" ] && auto=1
   printf '{"ok":true,"auto":%s}' "$auto"
   exit 0
 fi
@@ -97,15 +110,16 @@ if [ "$action" = "fix" ]; then
     if [ "$force" = "1" ]; then "$MON/iconfix.sh" --batch "$limit"; else "$MON/iconfix.sh" --batch "$limit" --missing; fi
     exit 0
   fi
-  if [ -d /tmp/.iconfix_all.lock ] || ps w | grep -q '[i]confi[x].sh'; then
+  if ps w | grep -qE '[i]confi[x].sh|[i]con_auto.s[h] --full'; then
     printf '{"ok":true,"started":false,"msg":"already running"}'
   else
     if [ "$force" = "1" ]; then
-      # force=1 才是全量按包名重核；默认只补缺
+      # force=1 全量按包名重核（覆盖非 manual 已有图标）
       ( "$MON/iconfix.sh" --restart >/dev/null 2>&1; "$MON/iconfix.sh" --all >/dev/null 2>&1 & )
       printf '{"ok":true,"started":true,"mode":"all"}'
     else
-      ( "$MON/iconfix.sh" --restart --missing >/dev/null 2>&1; "$MON/iconfix.sh" --all --missing >/dev/null 2>&1 & )
+      # 默认只补缺：走 icon_auto.sh --full（并发补缺 + 失败退避不卡死 + 域名 favicon 预热，同步写 iconfix/progress.json）
+      ( sh "$MON/icon_auto.sh" --full >/tmp/icon_auto_full.log 2>&1 & )
       printf '{"ok":true,"started":true,"mode":"missing"}'
     fi
   fi

@@ -26,7 +26,7 @@
 阶段 1  判断 SSH      ── 有 → 阶段 3；没有 → 阶段 2
 阶段 2  拿到 root     ── docs/SSH.md（两条路径，先 A 后 B）
 阶段 3  部署          ── install.sh --dry-run → install.sh
-阶段 4  验收          ── selftest 55 项 + 5 个页面能打开
+阶段 4  验收          ── selftest 57 项 + 5 个页面能打开
 阶段 5  交付           ── 给人类一份"装了什么/怎么用/怎么退"的说明
 ```
 
@@ -109,7 +109,7 @@ sh install.sh --with-ssh-persist
 ### 阶段 4 · 验收
 
 ```sh
-sh /data/monitor/selftest.sh            # 期望：55 项，通过率 100%
+sh /data/monitor/selftest.sh            # 期望：57 项，通过率 100%
 curl -s -o /dev/null -w '%{http_code}\n' http://IP:9001/     # 200
 curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 ```
@@ -123,7 +123,7 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 ```
 装好了。
 - 面板 http://192.168.31.1:9001（admin / 你的路由器密码）
-- 自检 55/55；备份今天 03:35 自动跑，落在 U 盘 /backups/
+- 自检 57/57；备份今天 03:35 自动跑，落在 U 盘 /backups/
 - 想改 NAS 备份：编辑 /data/monitor/nas.conf 三行
 - 想全部拆掉：sh uninstall.sh
 ```
@@ -184,6 +184,9 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 | 应用宝批量搜刮分类大量落「工具」、或冒出 `/app/310010` 当分类、TSV 混入 `/app/xxx` 脏行 | ① 搜索 JSON 每个条目含 `report_info` 超长 base64 `rid`（把 `cate_name_new` 推到 `pkg_name` 后 3000+ 字节），按固定 `p+2600` 截段丢字段；② 用前 420 字节里的 `category_name` 就近给应用兜底分类，结果抄到分类导航按钮的分类名；③ **BusyBox `sort -u file -o file`（选项写在文件名后）`-o` 不生效，把文件内容打印到 stdout** | `yyb_parse.lua` 先用 `%b{}` 剥掉 `report_info` 再截 `[上一 pkg_name, 下一 pkg_name)` 区间；只按文件名里的分类页 cid 精确匹配 `"category_id":"<cid>","category_name":"..."` 作页面兜底，并由 `libmeta.mapcat-batch` 统一分类；shell 里 `sort` **严禁 `sort -u file -o file`**，改用 `sort -u "$f" > "$f.tmp" && mv "$f.tmp" "$f"`，输出前用包名正则 `^[A-Za-z][A-Za-z0-9_]*\.[A-Za-z0-9_.]+$` 白名单兜底 |
 | `lua -e '...' arg` 里 `arg[1]` 是 `nil`、或报 `cannot open xxx: No such file or directory` | 本机 Lua 5.1 对 `lua -e code a b` 会把后面的参数当**脚本文件**继续打开执行，`-e` 模式下 `arg` 表也是 nil；另外 Lua 源码变量名不支持中文标识符（`local 值 = 1` 直接语法错误） | 用环境变量传参 `F=/tmp/x.json lua -e 'local p = os.getenv("F") ...'`；变量名一律 ASCII；临时文件名用 `tostring({}):match('0x%x+')` 生成，不要调 `os.getpid()`（本机 Lua 无此函数） |
 | 浏览器里多张卡片显示成「部落冲突」或旧错图标，但服务器 PNG 明明已经对了 | ① 浏览器按 `/icons/<id>.png` 长缓存旧图（`uhttpd` 静态资源默认缓存），换图不换 URL 永远刷不出来；② `apps_list.lua` 不管图标文件在不在都输出 `icon=id`；③ 前端 `<img>` 一次 `@error` 设 `display:none/visibility:hidden` 后改 `src` 也不恢复 | `apps_list.lua` 加 `hasIconFile(id)`（PNG 存在且 >200B 才下发 `icon=id`，否则 `icon=""` 前端画首字圆标），并在 JSON 里输出版本字段 `iv`（由 `cgi-bin/apps` 用 `icons_src.tsv` 与 `icons/` 目录 mtime 生成）；前端 `iconUrlOf` 一律拼 `?v=iv`，图标错误记录到响应式 map（`iconErr`/`badIcons`）而不是改 DOM `style.display`，保证换 `src` 后自动恢复显示 |
+| 终端断网 / 限速设了却没效果（面板显示成功，设备照样满速） | 小米原厂 NSS 硬件转发绕过 netfilter：已建立转发流不经过 `FORWARD`，`iptables` 计数与 `tc` 都不生效；Clash REDIRECT 在 `INPUT` 终结，只封 `FORWARD` 拦不住 | `termctl.sh`：下行 `br-lan`/`br-miot` 挂 HTB（`1:`/`2:`）；上行 `XQOS_IN` + `hashlimit` 挂 `FORWARD` 与 `INPUT`；`SKIP_HWNAT4QOS` 标记把限速终端排除出 NSS；断网 `XQBLK` 同时封 `FORWARD` 与 `INPUT`。配置 `qos.conf`/`qos_preset.conf`/`blocked_clients` 全在 `/data/monitor`；`guard` 由 cron 每 10 分钟校验，`apply` 可手工重放 |
+| Google Play 搜刮卡死 / 被杀（Killed）/ 临时目录莫名消失 | BusyBox ash 的 `trap ... EXIT` 会被 `$(...)` 与后台子 shell 继承 → 父脚本清理时把工作目录与批次变量删空；一次并发 200 个 curl 打爆路由内存 | **禁止 `trap ... EXIT`**，只用 `INT/TERM/HUP` + 显式 `exit 1` 并在末尾清理；按每 8 个 URL 切批、每批 `wait` 后单 Lua 解析；`play_sweep.sh` 结果缓存 `/tmp/.play_sweep_cache_*.tsv` 20 分钟过期 |
+| 搜刮结果里仍有已收录卡片 / Play 搜索很慢 | Play 全量 hot 约 2357 个、top 约 309 个，20 分钟缓存过期后需重跑（hot 约 2–3 分钟） | `appsearch` 对 `src=play` 支持 `list=hot/top/kw` 与 `limit`（上限 5000）；前端默认 limit=5000、「隐藏已收录」、每页 100 个分页，已收录项自动过滤并显示「新应用 N 个、已收录 M 个（已自动隐藏已收录项）」；`list=top` 适合快速预览 |
 
 ---
 
@@ -194,7 +197,7 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 | 开 SSH / 持久化 / 回滚 | [docs/SSH.md](docs/SSH.md) |
 | 部署细节 / 手动装 / 占位符机制 | [docs/DEPLOY.md](docs/DEPLOY.md) |
 | 备份与恢复的 5 种入口 | [docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md) |
-| 自检 55 项都查什么 | [docs/SELFTEST.md](docs/SELFTEST.md) |
+| 自检 57 项都查什么 | [docs/SELFTEST.md](docs/SELFTEST.md) |
 | 页面坏了 / CGI 报错 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) |
 | 「正在访问」不对 / 首屏卡 6–12 秒 | [docs/VISITS.md](docs/VISITS.md)（真实流量数据源 + CORS 预检毒化复盘） |
 | 整体架构与数据流 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |

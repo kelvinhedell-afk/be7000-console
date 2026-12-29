@@ -773,7 +773,7 @@ async function toggleIconAuto() {
 async function fetchIcons() {
   iconBusy.value = 'batch'
   try {
-    await qcg('/iconfetch?limit=8', 120000)
+    await qcg('/iconfetch?limit=8&sync=1', 120000)
     await loadIconStatus(); await loadApps()
   } catch (e) { error.value = '图标补齐失败：' + e.message } finally { iconBusy.value = '' }
 }
@@ -848,7 +848,7 @@ async function scanSearch() {
   try {
     const qs = new URLSearchParams({ action: 'search', src: scanSrc.value, limit: String(scanLimit.value) })
     if (useKw) { qs.set('q', kw); qs.set('list', 'kw') } else { qs.set('list', listMode) }
-    const d = await qcg('/appsearch?' + qs.toString(), 200000)
+    const d = await qcg('/appsearch?' + qs.toString(), 300000)
     if (d && d.ok === false) { scanMsg.value = d.msg || '搜索失败'; return }
     const items = (d && d.items) || []
     scanItems.value = items
@@ -977,9 +977,205 @@ const cats = computed(() => {
 async function toggleBlock(c) {
   const act = c.blocked ? 'unblock' : 'block'
   const label = name(c)
-  if (!window.confirm(c.blocked ? '恢复「' + label + '」的联网权限？' : '拉黑「' + label + '」？该设备会立即断网。')) return
-  await qcg('/clients?action=' + act + '&ip=' + encodeURIComponent(c.ip))
-  await loadClients()
+  if (!window.confirm(c.blocked ? '恢复「' + label + '」的联网权限？' : '断网「' + label + '」？该设备会立即断网（含走 Clash 代理的流量）。')) return
+  qosBusy.value = c.ip
+  try {
+    await qosCall(act, { ip: c.ip }, false)
+  } finally { qosBusy.value = '' }
+}
+
+// ===== 终端网络管控：断网 / 一键限速 / 自定义限速 / 智能限速 =====
+const qosState = ref({ preset: { onekey_up: 1000, onekey_down: 2000, smart_down: 200000, smart_up: 50000, smart: 0 }, limits: [] })
+const qosBusy = ref('')
+const selIps = ref({})
+const presetUp = ref(1000)
+const presetDown = ref(2000)
+const smartDownM = ref(200)
+const smartUpM = ref(50)
+const presetSynced = ref(false)
+const limitModal = ref(null)
+const customUpK = ref(1024)
+const customDownK = ref(2048)
+
+function kbpsLabel(k) {
+  k = Number(k) || 0
+  if (k <= 0) return '不限'
+  if (k >= 1000) return (k / 1000).toFixed(k % 1000 === 0 ? 0 : 1) + 'M'
+  return k + 'K'
+}
+function limitTagText(tag) {
+  return tag === 'onekey' ? '一键' : (tag === 'smart' ? '智能' : '自定义')
+}
+async function qosCall(action, params, reload = true) {
+  const qs = new URLSearchParams({ action })
+  for (const k of Object.keys(params || {})) qs.set(k, String(params[k]))
+  const d = await qcg('/qos?' + qs.toString(), 60000, 'POST')
+  if (d && d.ok === false) throw new Error(d.msg || '操作失败')
+  if (reload) { await loadQos(); await loadClients() }
+  return d
+}
+async function loadQos() {
+  try {
+    const d = await qcg('/qos?action=status', 15000)
+    if (d && d.ok) {
+      qosState.value = d
+      if (!presetSynced.value && d.preset) {
+        presetUp.value = Number(d.preset.onekey_up) || 1000
+        presetDown.value = Number(d.preset.onekey_down) || 2000
+        smartDownM.value = Math.round((Number(d.preset.smart_down) || 200000) / 1000)
+        smartUpM.value = Math.round((Number(d.preset.smart_up) || 50000) / 1000)
+        presetSynced.value = true
+      }
+    }
+  } catch (e) { }
+}
+const qosMap = computed(() => {
+  const m = {}
+  for (const it of (qosState.value.limits || [])) m[it.ip] = it
+  return m
+})
+function qosOf(c) {
+  const q = qosMap.value[c.ip]
+  if (q) return q
+  return { up_kbps: c.limit_up || 0, down_kbps: c.limit_down || 0, tag: c.limit_tag || '', blocked: !!c.blocked }
+}
+function hasLimit(c) {
+  const q = qosOf(c)
+  return q.up_kbps > 0 || q.down_kbps > 0
+}
+const smartOn = computed(() => Number(qosState.value.preset && qosState.value.preset.smart) === 1)
+const devNetSummary = computed(() => {
+  let blk = 0, lim = 0, ok1 = 0, smartN = 0
+  for (const c of clients.value) {
+    const q = qosOf(c)
+    if (c.blocked || q.blocked) blk++
+    if (q.up_kbps > 0 || q.down_kbps > 0) {
+      lim++
+      if (q.tag === 'onekey') ok1++
+      if (q.tag === 'smart') smartN++
+    }
+  }
+  return { blk, lim, ok1, smartN, sel: selIpCount.value }
+})
+const selIpCount = computed(() => Object.keys(selIps.value).filter(k => selIps.value[k]).length)
+function toggleSel(ip, on) { selIps.value = { ...selIps.value, [ip]: !!on } }
+function selectAllOnline(on) {
+  const m = {}
+  if (on) for (const c of clients.value) if (c.online) m[c.ip] = true
+  selIps.value = m
+}
+function selectAllVisibleRows(on) {
+  const m = {}
+  if (on) for (const c of devList.value) m[c.ip] = true
+  selIps.value = m
+}
+
+async function toggleNetFast(c) {
+  const ip = c.ip
+  qosBusy.value = ip
+  try {
+    if (c.blocked || qosOf(c).blocked) {
+      await qosCall('unblock', { ip }, false)
+      toast.value = '已恢复「' + name(c) + '」上网权限'
+    } else {
+      if (!window.confirm('确认断网「' + name(c) + '」（' + ip + '）？\n该设备所有外网访问会立即中断（含代理流量），点击「恢复」即可恢复。')) return
+      await qosCall('block', { ip }, false)
+      toast.value = '已断网「' + name(c) + '」'
+    }
+    await loadClients(); await loadQos()
+  } catch (e) { toast.value = '操作失败：' + e.message } finally { qosBusy.value = '' }
+}
+
+async function applyOneKey(c) {
+  qosBusy.value = c.ip
+  try {
+    if (qosOf(c).tag === 'onekey' && hasLimit(c)) {
+      await qosCall('clear', { ip: c.ip }, false)
+      toast.value = '已取消「' + name(c) + '」的一键限速'
+    } else {
+      await qosCall('onekey', { ip: c.ip }, false)
+      toast.value = '已对「' + name(c) + '」应用一键限速：↑ ' + kbpsLabel(Number(presetUp.value)) + ' / ↓ ' + kbpsLabel(Number(presetDown.value))
+    }
+    await loadClients(); await loadQos()
+  } catch (e) { toast.value = '一键限速失败：' + e.message } finally { qosBusy.value = '' }
+}
+
+async function savePresetAndOptionallyApply(applyMode) {
+  qosBusy.value = 'preset'
+  try {
+    const u = Math.max(0, Number(presetUp.value) || 0), d = Math.max(0, Number(presetDown.value) || 0)
+    await qosCall('preset', { up: u, down: d, smart_down: Math.round((Number(smartDownM.value) || 200) * 1000), smart_up: Math.round((Number(smartUpM.value) || 50) * 1000) }, false)
+    if (applyMode === 'sel') {
+      const ips = Object.keys(selIps.value).filter(k => selIps.value[k])
+      if (!ips.length) { toast.value = '请先勾选要限速的终端（或点「保存档位」只保存档位）'; return }
+      await qosCall('onekey_ips', { ips: ips.join(',') }, false)
+      toast.value = '已对 ' + ips.length + ' 台选中终端应用一键限速（↑ ' + kbpsLabel(u) + ' / ↓ ' + kbpsLabel(d) + '）'
+    } else if (applyMode === 'all') {
+      await qosCall('onekey_all', {}, false)
+      toast.value = '已对全部在线终端应用一键限速（↑ ' + kbpsLabel(u) + ' / ↓ ' + kbpsLabel(d) + '）'
+    } else {
+      toast.value = '一键限速档位已保存'
+    }
+    await loadClients(); await loadQos()
+  } catch (e) { toast.value = '保存失败：' + e.message } finally { qosBusy.value = '' }
+}
+
+async function bulkNet(on) {
+  const ips = Object.keys(selIps.value).filter(k => selIps.value[k])
+  if (!ips.length) { toast.value = '请先勾选终端'; return }
+  if (on && !window.confirm('确认对选中的 ' + ips.length + ' 台终端断网？')) return
+  qosBusy.value = 'bulk'
+  try {
+    await qosCall('block_ips', { ips: ips.join(','), on: on ? 1 : 0 }, false)
+    toast.value = on ? '已断网 ' + ips.length + ' 台选中终端' : '已恢复 ' + ips.length + ' 台选中终端上网'
+    await loadClients(); await loadQos()
+  } catch (e) { toast.value = '批量操作失败：' + e.message } finally { qosBusy.value = '' }
+}
+
+function openLimitModal(c) {
+  const q = qosOf(c)
+  customUpK.value = q.up_kbps || 1024
+  customDownK.value = q.down_kbps || 2048
+  limitModal.value = c
+}
+async function saveCustomLimit(upK, downK) {
+  const c = limitModal.value
+  if (!c) return
+  qosBusy.value = c.ip
+  try {
+    const u = Math.max(0, Number(upK) || 0), d = Math.max(0, Number(downK) || 0)
+    await qosCall('set', { ip: c.ip, up: u, down: d }, false)
+    toast.value = u || d ? ('已设置「' + name(c) + '」限速：↑ ' + kbpsLabel(u) + ' / ↓ ' + kbpsLabel(d)) : ('已取消「' + name(c) + '」的限速')
+    limitModal.value = null
+    await loadClients(); await loadQos()
+  } catch (e) { toast.value = '设置失败：' + e.message } finally { qosBusy.value = '' }
+}
+async function clearCustomLimit() { await saveCustomLimit(0, 0) }
+
+async function toggleSmartQos() {
+  qosBusy.value = 'smart'
+  try {
+    const next = smartOn.value ? 0 : 1
+    const sd = Math.max(1000, Math.round((Number(smartDownM.value) || 200) * 1000))
+    const su = Math.max(1000, Math.round((Number(smartUpM.value) || 50) * 1000))
+    await qosCall('smart', { on: next, smart_down: sd, smart_up: su }, false)
+    if (next === 0) {
+      // 关闭智能限速同时清理智能生成的行（避免后台退出的最后一轮残留）
+      await qosCall('apply', {}, false)
+    }
+    toast.value = next === 1 ? ('智能限速已开启（下行预算 ' + smartDownM.value + 'M / 上行预算 ' + smartUpM.value + 'M）') : '智能限速已关闭'
+    await loadClients(); await loadQos()
+  } catch (e) { toast.value = '智能限速操作失败：' + e.message } finally { qosBusy.value = '' }
+}
+
+async function resetAllLimits() {
+  if (!window.confirm('确认取消全部终端限速（含一键限速、自定义限速与智能限速）？断网状态不受影响。')) return
+  qosBusy.value = 'reset'
+  try {
+    await qosCall('reset', {}, false)
+    toast.value = '已取消全部限速并关闭智能限速'
+    await loadClients(); await loadQos()
+  } catch (e) { toast.value = '操作失败：' + e.message } finally { qosBusy.value = '' }
 }
 
 const pageSize = computed(() => (isPhone.value ? 30 : 50))
@@ -1014,12 +1210,14 @@ function startTimers() {
   stopTimers()
   loadClients(); loadMetrics(); loadDevNames(); loadRemarks()
   if (tab.value === 'board') loadBoardExtra()
+  if (tab.value === 'devices') loadQos()
   timer = setInterval(() => { if (tab.value === 'board') loadMetrics() }, 1000)
   timers.push(timer)
   timers.push(setInterval(() => { if (tab.value === 'board') loadBoardExtra() }, 10000))
   timers.push(setInterval(loadDevNames, 300000))
   timers.push(setInterval(() => {
     if (tab.value === 'board' || tab.value === 'devices' || tab.value === 'rules' || tab.value === 'audit') loadClients()
+    if (tab.value === 'devices') loadQos()
   }, 5000))
   timers.push(setInterval(() => { if (tab.value === 'devices') loadDeviceApps() }, 60000))
 }
@@ -1035,6 +1233,7 @@ function onVisible() {
   resetLocks()
   loadClients(); loadMetrics()
   if (tab.value === 'board') loadBoardExtra()
+  if (tab.value === 'devices') loadQos()
 }
 
 onMounted(() => {
@@ -1221,15 +1420,66 @@ watch(tab, v => {
         <span v-if="error" class="text-[12px] text-danger">{{ error }}</span>
       </div>
 
+      <!-- 终端网络管控面板：一键断网 / 一键限速 / 智能限速 / 实时状态 -->
+      <div class="card space-y-3">
+        <div class="card-header">
+          <span class="card-title">终端网络管控</span>
+          <span class="text-[11px] text-faint">直接对局域网终端断网、一键限速、自定义限速与智能分配带宽（实时状态每 5 秒自动刷新）</span>
+        </div>
+        <div class="card-body space-y-3 text-[12px]">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="tag">已断网 {{ devNetSummary.blk }} 台</span>
+            <span class="tag">限速中 {{ devNetSummary.lim }} 台（一键 {{ devNetSummary.ok1 }}）</span>
+            <span class="tag" :class="smartOn ? 'text-ok' : 'text-faint'">智能限速：{{ smartOn ? '运行中' : '未开启' }}<template v-if="smartOn">（生效 {{ devNetSummary.smartN }} 台）</template></span>
+            <span class="text-faint">|</span>
+            <span class="text-muted">已勾选 {{ devNetSummary.sel }} 台</span>
+            <button class="btn h-7 px-2 text-[11px]" @click="selectAllOnline(true)">全选在线</button>
+            <button class="btn h-7 px-2 text-[11px]" @click="selectAllOnline(false)">清空勾选</button>
+            <button class="btn h-7 px-2 text-[11px] btn-primary" :disabled="!!qosBusy || !devNetSummary.sel" @click="savePresetAndOptionallyApply('sel')">对选中一键限速</button>
+            <button class="btn h-7 px-2 text-[11px] btn-danger" :disabled="!!qosBusy || !devNetSummary.sel" @click="bulkNet(true)">对选中断网</button>
+            <button class="btn h-7 px-2 text-[11px]" :disabled="!!qosBusy || !devNetSummary.sel" @click="bulkNet(false)">恢复选中</button>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-line">
+            <span class="text-muted font-medium">一键限速档位：</span>
+            <label class="text-faint">上行 Kbps</label>
+            <input v-model.number="presetUp" type="number" min="0" step="100" class="input w-[100px] h-7 text-[12px]" />
+            <label class="text-faint">下行 Kbps</label>
+            <input v-model.number="presetDown" type="number" min="0" step="100" class="input w-[100px] h-7 text-[12px]" />
+            <div class="flex items-center gap-1 flex-wrap">
+              <button class="btn h-7 px-2 text-[11px]" @click="presetUp = 1000; presetDown = 2000">1M/2M</button>
+              <button class="btn h-7 px-2 text-[11px]" @click="presetUp = 2000; presetDown = 5000">2M/5M</button>
+              <button class="btn h-7 px-2 text-[11px]" @click="presetUp = 5000; presetDown = 10000">5M/10M</button>
+              <button class="btn h-7 px-2 text-[11px]" @click="presetUp = 10000; presetDown = 20000">10M/20M</button>
+            </div>
+            <button class="btn h-7 px-2 text-[11px]" :disabled="!!qosBusy" @click="savePresetAndOptionallyApply('')">保存档位</button>
+            <button class="btn h-7 px-2 text-[11px]" :disabled="!!qosBusy" @click="savePresetAndOptionallyApply('all')">全部在线终端一键限速</button>
+            <button class="btn h-7 px-2 text-[11px]" :disabled="!!qosBusy" @click="resetAllLimits">取消全部限速</button>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-line">
+            <span class="text-muted font-medium">智能限速：</span>
+            <button class="btn h-7 px-2.5 text-[11px]" :class="smartOn ? 'btn-danger' : 'btn-primary'" :disabled="!!qosBusy" @click="toggleSmartQos">{{ smartOn ? '关闭智能限速' : '开启智能限速' }}</button>
+            <label class="text-faint">下行总预算 Mbps</label>
+            <input v-model.number="smartDownM" type="number" min="1" step="10" class="input w-[90px] h-7 text-[12px]" />
+            <label class="text-faint">上行总预算 Mbps</label>
+            <input v-model.number="smartUpM" type="number" min="1" step="5" class="input w-[90px] h-7 text-[12px]" />
+            <span class="text-faint text-[11px]">原理：实时监测内网连接负载，超带宽预算时自动压缩大流量下载/上传终端，浏览网页与聊天自动让行；手动设置的限速优先于智能限速。</span>
+          </div>
+        </div>
+      </div>
+
       <div v-if="!isPhone" class="card overflow-auto">
-        <table class="w-full min-w-[1320px]">
+        <table class="w-full min-w-[1500px]">
           <thead><tr>
-            <th class="th">终端信息</th><th class="th">IP 地址</th><th class="th">上行</th><th class="th">下行</th>
-            <th class="th">会话数</th><th class="th">今日流量</th><th class="th">常用 APP（TOP5）</th><th class="th">最近访问</th><th class="th">联网权限</th>
+            <th class="th w-8"><input type="checkbox" :checked="devList.length > 0 && devList.every(c => selIps[c.ip])" @change="selectAllVisibleRows($event.target.checked)" /></th>
+            <th class="th">终端信息</th><th class="th">IP 地址</th><th class="th">上行（实时）</th><th class="th">下行（实时）</th>
+            <th class="th">会话数</th><th class="th">今日流量</th><th class="th">常用 APP（TOP5）</th><th class="th">限速 / 联网状态</th>
             <th class="th">状态</th><th class="th text-right">操作</th>
           </tr></thead>
           <tbody>
             <tr v-for="c in devList" :key="c.ip" class="hover:bg-raised/60">
+              <td class="td"><input type="checkbox" :checked="!!selIps[c.ip]" @change="toggleSel(c.ip, $event.target.checked)" /></td>
               <td class="td whitespace-nowrap">
                 <div class="flex items-center gap-2">
                   <span class="w-7 h-7 shrink-0 rounded-[4px] bg-raised border border-line flex items-center justify-center overflow-hidden">
@@ -1260,18 +1510,28 @@ watch(tab, v => {
                 </div>
               </td>
               <td class="td text-muted text-[11px] max-w-[200px] truncate">{{ lastSeen[c.ip] || '—' }}</td>
-              <td class="td"><span :class="c.blocked ? 'text-danger' : 'text-ok'">{{ c.blocked ? '已禁用' : '允许' }}</span></td>
+              <td class="td whitespace-nowrap">
+                <div :class="(c.blocked || qosOf(c).blocked) ? 'text-danger' : 'text-ok'">{{ (c.blocked || qosOf(c).blocked) ? '已断网' : '正常联网' }}</div>
+                <div v-if="hasLimit(c)" class="text-[10px] text-primary mt-0.5">
+                  ↑ {{ kbpsLabel(qosOf(c).up_kbps) }} / ↓ {{ kbpsLabel(qosOf(c).down_kbps) }}（{{ limitTagText(qosOf(c).tag) }}）
+                </div>
+                <div v-else class="text-[10px] text-faint mt-0.5">不限速</div>
+              </td>
               <td class="td whitespace-nowrap">
                 <span class="inline-flex items-center gap-1.5" :class="c.online ? 'text-ok' : 'text-faint'">
-                  <span class="w-1.5 h-1.5 rounded-full" :class="c.blocked ? 'bg-danger' : (c.online ? 'bg-ok' : 'bg-faint')"></span>
+                  <span class="w-1.5 h-1.5 rounded-full" :class="(c.blocked || qosOf(c).blocked) ? 'bg-danger' : (c.online ? 'bg-ok' : 'bg-faint')"></span>
                   {{ c.online ? '在线' : '离线' }}
                 </span>
               </td>
               <td class="td text-right whitespace-nowrap">
-                <button class="btn mr-1.5" @click="renameDevice(c)">改名</button>
-                <button class="btn mr-1.5" @click="openIconPicker(c)">图标</button>
-                <button class="btn mr-1.5" @click="openDetail(c)">详情</button>
-                <button class="btn" :class="c.blocked ? '' : 'btn-danger'" @click="toggleBlock(c)">{{ c.blocked ? '恢复' : '拉黑' }}</button>
+                <div class="flex items-center justify-end gap-1 flex-wrap">
+                  <button class="btn h-7 px-2 text-[11px]" :class="(c.blocked || qosOf(c).blocked) ? '' : 'btn-danger'" :disabled="qosBusy === c.ip" @click="toggleNetFast(c)">{{ (c.blocked || qosOf(c).blocked) ? '恢复上网' : '断网' }}</button>
+                  <button class="btn h-7 px-2 text-[11px]" :class="qosOf(c).tag === 'onekey' ? 'btn-primary' : ''" :disabled="qosBusy === c.ip" @click="applyOneKey(c)">{{ qosOf(c).tag === 'onekey' && hasLimit(c) ? '取消一键' : '一键限速' }}</button>
+                  <button class="btn h-7 px-2 text-[11px]" @click="openLimitModal(c)">自定义</button>
+                  <button class="btn h-7 px-2 text-[11px]" @click="renameDevice(c)">改名</button>
+                  <button class="btn h-7 px-2 text-[11px]" @click="openIconPicker(c)">图标</button>
+                  <button class="btn h-7 px-2 text-[11px]" @click="openDetail(c)">详情</button>
+                </div>
               </td>
             </tr>
             <tr v-if="!devList.length"><td class="td text-faint" colspan="11">暂无终端</td></tr>
@@ -1290,7 +1550,8 @@ watch(tab, v => {
               </span>
               <div class="min-w-0">
                 <div class="flex items-center gap-1.5">
-                  <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="c.blocked ? 'bg-danger' : (c.online ? 'bg-ok' : 'bg-faint')"></span>
+                  <input type="checkbox" :checked="!!selIps[c.ip]" @change="toggleSel(c.ip, $event.target.checked)" />
+                  <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="(c.blocked || qosOf(c).blocked) ? 'bg-danger' : (c.online ? 'bg-ok' : 'bg-faint')"></span>
                   <span class="text-[14px] font-medium truncate">{{ name(c) }}</span>
                 </div>
                 <div class="text-[11px] text-faint font-mono mt-0.5">{{ c.ip }} · {{ c.mac }}</div>
@@ -1317,14 +1578,56 @@ watch(tab, v => {
             </span>
           </div>
 
-          <div class="grid grid-cols-4 gap-2 mt-3">
+          <div v-if="hasLimit(c)" class="text-[11px] text-primary mt-1.5">限速中：↑ {{ kbpsLabel(qosOf(c).up_kbps) }} / ↓ {{ kbpsLabel(qosOf(c).down_kbps) }}（{{ limitTagText(qosOf(c).tag) }}）</div>
+          <div class="grid grid-cols-3 gap-2 mt-3">
             <button class="btn justify-center" @click="openDetail(c)">详情</button>
             <button class="btn justify-center" @click="renameDevice(c)">改名</button>
             <button class="btn justify-center" @click="openIconPicker(c)">图标</button>
-            <button class="btn justify-center" :class="c.blocked ? '' : 'btn-danger'" @click="toggleBlock(c)">{{ c.blocked ? '恢复' : '拉黑' }}</button>
+          </div>
+          <div class="grid grid-cols-3 gap-2 mt-2">
+            <button class="btn justify-center" :class="(c.blocked || qosOf(c).blocked) ? '' : 'btn-danger'" :disabled="qosBusy === c.ip" @click="toggleNetFast(c)">{{ (c.blocked || qosOf(c).blocked) ? '恢复' : '断网' }}</button>
+            <button class="btn justify-center" :class="qosOf(c).tag === 'onekey' ? 'btn-primary' : ''" :disabled="qosBusy === c.ip" @click="applyOneKey(c)">{{ qosOf(c).tag === 'onekey' && hasLimit(c) ? '解限速' : '一键限速' }}</button>
+            <button class="btn justify-center" @click="openLimitModal(c)">自定义</button>
           </div>
         </div>
         <div v-if="!devList.length" class="card p-4 text-[12px] text-faint">暂无终端</div>
+      </div>
+
+      <!-- 自定义限速弹窗 -->
+      <div v-if="limitModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" @click.self="limitModal = null">
+        <div class="bg-surface border border-line rounded-[6px] w-full max-w-[460px] shadow-xl">
+          <div class="flex items-center justify-between px-4 h-12 border-b border-line">
+            <span class="text-[14px] font-medium">自定义限速 · {{ name(limitModal) }}</span>
+            <button class="btn h-7 px-2 text-[11px]" @click="limitModal = null">关闭</button>
+          </div>
+          <div class="p-4 space-y-3 text-[12px]">
+            <div class="text-faint">{{ limitModal.ip }} · {{ limitModal.mac }}</div>
+            <div class="text-muted">当前实时：上行 {{ rate(limitModal.rate_up) }} · 下行 {{ rate(limitModal.rate_down) }}</div>
+            <div v-if="hasLimit(limitModal)" class="text-primary">生效中限速：↑ {{ kbpsLabel(qosOf(limitModal).up_kbps) }} / ↓ {{ kbpsLabel(qosOf(limitModal).down_kbps) }}（0 表示该方向不限）</div>
+            <div class="flex items-center gap-2">
+              <label class="w-20 text-muted">上行 Kbps</label>
+              <input v-model.number="customUpK" type="number" min="0" step="100" class="input flex-1" />
+              <span class="text-faint text-[11px] w-24">≈ {{ kbpsLabel(customUpK) }}</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <label class="w-20 text-muted">下行 Kbps</label>
+              <input v-model.number="customDownK" type="number" min="0" step="100" class="input flex-1" />
+              <span class="text-faint text-[11px] w-24">≈ {{ kbpsLabel(customDownK) }}</span>
+            </div>
+            <div class="space-y-1.5">
+              <div class="text-[11px] text-faint">快捷设下行（上行按下行一半同步）：</div>
+              <div class="flex flex-wrap gap-1.5">
+                <button v-for="p in [{l:'512K',k:512},{l:'1M',k:1000},{l:'2M',k:2000},{l:'4M',k:4000},{l:'10M',k:10000},{l:'20M',k:20000}]" :key="p.k" class="btn h-7 px-2 text-[11px]" @click="customDownK = p.k; customUpK = Math.round(p.k / 2)">{{ p.l }}</button>
+                <button class="btn h-7 px-2 text-[11px]" @click="customUpK = 0; customDownK = 0">不限速</button>
+              </div>
+            </div>
+            <div class="text-[11px] text-faint">提示：Kbps 为千比特每秒（1000 Kbps ≈ 1M 带宽，理论下载约 125 KB/s）。保存后立即下发到路由器底层队列与过滤器。</div>
+          </div>
+          <div class="flex items-center justify-end gap-2 px-4 py-3 border-t border-line">
+            <button class="btn" :disabled="!!qosBusy" @click="clearCustomLimit">恢复不限速</button>
+            <button class="btn btn-primary" :disabled="!!qosBusy" @click="saveCustomLimit(customUpK, customDownK)">保存限速</button>
+          </div>
+        </div>
       </div>
 
       <div v-if="devDetail" class="fixed inset-0 bg-black/70 flex items-center justify-center p-6 z-50" @click.self="devDetail = null">
@@ -1597,24 +1900,27 @@ watch(tab, v => {
             </select>
             <select v-model="scanMode" class="input w-[240px]">
               <template v-if="scanSrc === 'yyb'">
-                <option value="hot">热门全量（榜单+分类+热词，约 2000 个）</option>
+                <option value="hot">热门全量（榜单+分类+热词，约 2100 个）</option>
                 <option value="top">热门精选（核心榜单，约 320 个）</option>
                 <option value="kw">关键词搜索（多个词用空格分隔）</option>
               </template>
               <template v-else>
-                <option value="hot">多分类热门（约 100 个）</option>
-                <option value="kw">关键词搜索（多个词用空格分隔）</option>
+                <option value="hot">热门全量（分类+热词，约 2000~2400 个，首次约 2~3 分钟）</option>
+                <option value="top">热门精选（核心分类，约 310 个，首次约 30 秒）</option>
+                <option value="top">热门精选（23 个核心分类，约 800 个）</option>
+                <option value="new">新品与效率精选（约 300 个）</option>
+                <option value="kw">关键词搜索（多个词用空格分隔，最多 30 词）</option>
               </template>
             </select>
             <input v-if="scanMode === 'kw'" v-model="scanQ" class="input w-[240px]" placeholder="如：短剧 小说 AI（空格分隔多词）" @keyup.enter="scanSearch" />
-            <select v-if="scanSrc === 'yyb' && scanMode !== 'kw'" v-model="scanLimit" class="input w-[150px]" title="单次最大返回条数">
+            <select v-if="scanMode !== 'kw'" v-model="scanLimit" class="input w-[170px]" title="单次最大返回条数">
               <option :value="200">上限 200 条</option>
               <option :value="500">上限 500 条</option>
               <option :value="1000">上限 1000 条</option>
               <option :value="2000">上限 2000 条</option>
-              <option :value="5000">全部（约 2100 个，上限 5000）</option>
+              <option :value="5000">{{ scanSrc === 'play' ? '尽量全部（数千，上限 5000）' : '全部（约 2100 个，上限 5000）' }}</option>
             </select>
-            <button class="btn btn-primary" :disabled="scanBusy" @click="scanSearch">{{ scanBusy ? '搜索中…（全量约 15 秒）' : '搜索' }}</button>
+            <button class="btn btn-primary" :disabled="scanBusy" @click="scanSearch">{{ scanBusy ? (scanSrc === 'play' ? (scanMode === 'kw' ? '搜索中…（约 10~20 秒）' : (scanMode === 'hot' ? '搜索中…（首次全量约 2~3 分钟，缓存后秒开）' : '搜索中…（首次约 30 秒，缓存后秒开）')) : (scanMode === 'hot' ? '搜索中…（全量约 15 秒）' : '搜索中…')) : '搜索' }}</button>
           </div>
           <div v-if="scanMsg" class="text-[12px] text-signal">{{ scanMsg }}</div>
 
@@ -1660,7 +1966,7 @@ watch(tab, v => {
               </div>
             </div>
           </div>
-          <div v-else-if="!scanBusy" class="text-[12px] text-faint">选择来源和模式后点「搜索」。默认「热门全量」并发抓取应用宝各排行榜、20 个应用分类、游戏分类及 46 个热门领域词，可搜出约 2100 个去重手机应用（已收录的自动隐藏）。</div>
+          <div v-else-if="!scanBusy" class="text-[12px] text-faint">选择来源和模式后点「搜索」。应用宝默认「热门全量」约 15 秒搜出约 2100 个去重手机应用；Google Play「热门全量」首次约 2~3 分钟（结果缓存 20 分钟，再次搜索秒开），均可搜出数千去重应用。已收录的默认自动隐藏。</div>
         </div>
       </div>
 

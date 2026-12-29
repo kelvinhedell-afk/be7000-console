@@ -1,6 +1,6 @@
 # 每日自检系统设计
 
-> 每天 06:10 跑 55 项检查，最终只回答一个问题：**这套系统现在还好吗？**
+> 每天 06:10 跑 57 项检查，最终只回答一个问题：**这套系统现在还好吗？**
 >
 > 结论是一个百分比。人不需要读日志。
 
@@ -46,7 +46,7 @@
 
 这条设计很重要：**没配置不等于坏**。否则新装用户一上来就看到 70% 通过率，会以为系统是坏的。
 
-## 4 55 项检查
+## 4 57 项检查
 
 ### 4.1 基础设施（5）
 
@@ -97,11 +97,12 @@
 | 镜像 | image | P1 |
 | 存储卷 | volume | P1 |
 | 网络 | network | P1 |
-| 行为 | activity / flow / clients / policy / apps / iconfetch / iconsrc / devnames / remark | P1/P2/**P0**/P2/P1/P2/P3/P2/P3 |
+| 行为 | activity / flow / clients / policy / apps / iconfetch / iconsrc / devnames / remark / qos | P1/P2/**P0**/P2/P1/P2/P3/P2/P3/P2 |
 | Compose | list | P1 |
 | 工具 | links / appsearch / 特征库完整性 | P2/P3/P2（分类合法、无 `vNNN` 脏 id、无残留爬虫 cron） |
 | 设置 | systeminfo | P1 |
 | 备份 | 新鲜度 / 校验 / 体积 / NAS同步 / 微信通知 | P1/**P0**/P3/P3/P3 |
+| 功能脚本 | 完整性（`termctl.sh` / `icon_auto.sh` / `play_sweep.sh` / `cgi-bin/qos` / `cgi-bin/fav` 存在且可执行、`sh -n` 通过，`play_parse.lua` 可加载） | P2 |
 
 ## 5 调度
 
@@ -170,7 +171,7 @@ U 盘不在时自动回落到 `/data/monitor/selftest/`。
 - 停掉 AdGuard 容器 → container 项应报 P1；
 - 删掉 `index.html` 引用的 JS → bundle 项应报 P0；
 - 把 NAS 地址改错 → NAS同步 项应报 P3、微信应收到告警；
-- 全部正常时 → 55/55 · 100%。
+- 全部正常时 → 57/57 · 100%。
 
 ## 10 一句话总结
 

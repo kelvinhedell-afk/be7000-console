@@ -66,9 +66,12 @@ fi
 mkdir -p /tmp/fav_neg 2>/dev/null
 
 now=$(date +%s)
-cachef="$FAVDIR/$etld.bin"
-ctf="$FAVDIR/$etld.ct"
-negf="/tmp/fav_neg/$etld"
+# 按完整域名缓存（如 sub.example.com 与 example.com 各自独立），同主域已有缓存可作兜底复用
+cachef="$FAVDIR/$d.bin"
+ctf="$FAVDIR/$d.ct"
+negf="/tmp/fav_neg/$d"
+etag_c="$FAVDIR/$etld.bin"
+etag_ct="$FAVDIR/$etld.ct"
 
 # 正缓存 7 天有效
 if [ -s "$cachef" ] && [ -s "$ctf" ]; then
@@ -81,22 +84,21 @@ if [ -s "$cachef" ] && [ -s "$ctf" ]; then
   fi
 fi
 
-# 负缓存 30 分钟
+# 负缓存 15 分钟（抓不到的域名不反复去上游撞墙；临时失败 15 分钟后也会重试）
 if [ -f "$negf" ]; then
   mt=$(date -r "$negf" +%s 2>/dev/null || echo 0)
-  if [ $((now - mt)) -lt 1800 ]; then notfound; fi
+  if [ $((now - mt)) -lt 900 ]; then notfound; fi
   rm -f "$negf"
 fi
 
-# 同域名并发合并锁（避免 10 个并发请求同时去 curl 上游）；残留 >25s 锁自动回收
-LDIR="/tmp/.favlk_$etld"
+# 同域名并发合并锁（避免 10 个并发请求同时去 curl 上游）；残留 >30s 锁自动回收
+LDIR="/tmp/.favlk_$d"
 got_lock=0
 i=0
-while [ $i -lt 4 ]; do
+while [ $i -lt 3 ]; do
   if mkdir "$LDIR" 2>/dev/null; then got_lock=1; break; fi
   lmt=$(date -r "$LDIR" +%s 2>/dev/null || echo 0)
-  if [ "$lmt" -gt 0 ] && [ $((now - lmt)) -gt 25 ]; then rmdir "$LDIR" 2>/dev/null || true; continue; fi
-  # 别人正在抓：最多等 3 秒看缓存是否落盘；仍未落盘直接 404（不写负缓存！否则会毒化正在抓的同名域名）
+  if [ "$lmt" -gt 0 ] && [ $((now - lmt)) -gt 30 ]; then rmdir "$LDIR" 2>/dev/null || true; continue; fi
   if [ -s "$cachef" ]; then break; fi
   i=$((i + 1))
   sleep 1
@@ -106,55 +108,100 @@ if [ "$got_lock" -ne 1 ] && [ ! -s "$cachef" ]; then
   exit 0
 fi
 
+MPORT=$(awk -F'[:[:space:]]+' '/^[[:space:]]*mixed-port:/ {print $2; exit}' /data/ShellCrash/config.yaml 2>/dev/null)
+case "$MPORT" in ''|*[!0-9]*) MPORT=7890 ;; esac
+PX="http://127.0.0.1:$MPORT"
+PH_MD5="b8a0bf372c762e966cc99ede8682bc71 95ac6da14da2b32a759491d0197c8181 5415af037bee87454c6b18b243bfa8fb 1b265873a6a11a032d79de1ae1ff08ff 2e20b3ff01cb18afc204b0d684b3d424 a981eac16aa5313d252c39c641526845 ab1fb25b83d4b333ea661a84bd298b2e"
+
+# 尝试下载并校验图片；成功则把 Content-Type 写入全局 ok_ct 并返回 0
+try_url() {
+  u="$1"; px="$2"; sz="$(wc -c < /dev/null 2>/dev/null)"; sz=40
+  rm -f "$tmp"
+  if [ -n "$px" ]; then
+    curl $px -k -fsSL -m 7 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0" -o "$tmp" "$u" </dev/null 2>/dev/null || true
+  else
+    curl -k -fsSL -m 6 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0" -o "$tmp" "$u" </dev/null 2>/dev/null || true
+  fi
+  [ -s "$tmp" ] || { rm -f "$tmp"; return 1; }
+  k=$(lua "$LUA" imgcheck "$tmp" "$sz" 2>/dev/null) || { rm -f "$tmp"; return 1; }
+  [ -z "$k" ] && { rm -f "$tmp"; return 1; }
+  m=$(md5sum "$tmp" 2>/dev/null | cut -d' ' -f1)
+  for bad in $PH_MD5; do
+    if [ "$m" = "$bad" ]; then rm -f "$tmp"; return 1; fi
+  done
+  # 额外大小兜底：某些站点默认返回 4286 字节的通用地球 ICO
+  fsz=$(wc -c < "$tmp" | tr -d ' ')
+  [ "$fsz" = "4286" ] && { rm -f "$tmp"; return 1; }
+  ok_ct="image/png"
+  case "$k" in
+    jpg) ok_ct="image/jpeg" ;;
+    gif) ok_ct="image/gif" ;;
+    webp) ok_ct="image/webp" ;;
+    ico) ok_ct="image/x-icon" ;;
+  esac
+  return 0
+}
+
+fetch_domain() {
+  fd="$1"
+  # ① 完整域名 favicon.ico 直连（https -k / http）与代理
+  try_url "https://$fd/favicon.ico" "" && return 0
+  try_url "http://$fd/favicon.ico" "" && return 0
+  # ② 首页 HTML 解析 link rel=icon / apple-touch-icon（直链 + 代理各试一次）
+  for cpx in "" "$PX"; do
+    rm -f "$tmp.html"
+    page_out=$(curl $cpx -k -sL -m 6 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" -w '\n%{url_effective}' "https://$fd/" </dev/null 2>/dev/null)
+    if [ -n "$page_out" ]; then
+      base_url=$(printf '%s' "$page_out" | tail -1)
+      case "$base_url" in http://*|https://*) ;; *) base_url="https://$fd/" ;; esac
+      printf '%s' "$page_out" > "$tmp.html"
+      links=$(lua "$MON/siteicon.lua" "$tmp.html" "$base_url" 2>/dev/null | head -n 4)
+      rm -f "$tmp.html"
+      for lu in $links; do
+        lu=$(printf '%s' "$lu" | tr -d " \r\n\t\"'<>")
+        lu=$(printf '%s' "$lu" | tr -cd 'A-Za-z0-9:/?&=._~%+-')
+        case "$lu" in http://*|https://*) ;; *) continue ;; esac
+        case "$lu" in *googleusercontent*|*google.com*|*cloudfront*|*amazonaws*) lp="$PX" ;; *) lp="$cpx" ;; esac
+        try_url "$lu" "$lp" && return 0
+      done
+    else
+      rm -f "$tmp.html"
+    fi
+  done
+  # ③ 官网 /favicon.ico 走代理再试一次（境外站直连超时场景）
+  try_url "https://$fd/favicon.ico" "$PX" && return 0
+  # ④ Google s2 走代理
+  try_url "https://www.google.com/s2/favicons?domain=$fd&sz=64" "$PX" && return 0
+  return 1
+}
+
 fetch_and_save() {
   tmp="/tmp/favimg.$$"
-  rm -f "$tmp"
-  # ① 官网 /favicon.ico 直连（国内站直连快）
-  curl -fsSL -m 5 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" -o "$tmp" "https://$etld/favicon.ico" </dev/null 2>/dev/null || true
-  kind=""
-  if [ -s "$tmp" ]; then
-    kind=$(lua "$LUA" imgcheck "$tmp" 40 2>/dev/null)
-    m=$(md5sum "$tmp" 2>/dev/null | cut -d' ' -f1)
-    case "$m" in b8a0bf372c762e966cc99ede8682bc71|95ac6da14da2b32a759491d0197c8181|5415af037bee87454c6b18b243bfa8fb|1b265873a6a11a032d79de1ae1ff08ff|2e20b3ff01cb18afc204b0d684b3d424|a981eac16aa5313d252c39c641526845) kind="" ;; esac
-  fi
-  # ② Google s2 走代理
-  if [ -z "$kind" ]; then
-    rm -f "$tmp"
-    MPORT=$(awk -F'[:[:space:]]+' '/^[[:space:]]*mixed-port:/ {print $2; exit}' /data/ShellCrash/config.yaml 2>/dev/null)
-    case "$MPORT" in ''|*[!0-9]*) MPORT=7890 ;; esac
-    curl -x "http://127.0.0.1:$MPORT" -fsSL -m 6 -A "Mozilla/5.0" -o "$tmp" "https://www.google.com/s2/favicons?domain=$etld&sz=64" </dev/null 2>/dev/null || true
-    if [ -s "$tmp" ]; then
-      kind=$(lua "$LUA" imgcheck "$tmp" 40 2>/dev/null)
-      m=$(md5sum "$tmp" 2>/dev/null | cut -d' ' -f1)
-      case "$m" in b8a0bf372c762e966cc99ede8682bc71|95ac6da14da2b32a759491d0197c8181|5415af037bee87454c6b18b243bfa8fb|1b265873a6a11a032d79de1ae1ff08ff|2e20b3ff01cb18afc204b0d684b3d424|a981eac16aa5313d252c39c641526845) kind="" ;; esac
-    fi
-  fi
-  # ③ 官网 favicon 走代理再试一次（境外站直连超时场景）
-  if [ -z "$kind" ]; then
-    rm -f "$tmp"
-    MPORT=${MPORT:-7890}
-    curl -x "http://127.0.0.1:$MPORT" -fsSL -m 6 -A "Mozilla/5.0" -o "$tmp" "https://$etld/favicon.ico" </dev/null 2>/dev/null || true
-    if [ -s "$tmp" ]; then
-      kind=$(lua "$LUA" imgcheck "$tmp" 40 2>/dev/null)
-      m=$(md5sum "$tmp" 2>/dev/null | cut -d' ' -f1)
-      case "$m" in b8a0bf372c762e966cc99ede8682bc71|95ac6da14da2b32a759491d0197c8181|5415af037bee87454c6b18b243bfa8fb|1b265873a6a11a032d79de1ae1ff08ff|2e20b3ff01cb18afc204b0d684b3d424|a981eac16aa5313d252c39c641526845) kind="" ;; esac
-    fi
-  fi
-  if [ -n "$kind" ]; then
-    ct="image/png"
-    case "$kind" in
-      jpg) ct="image/jpeg" ;;
-      gif) ct="image/gif" ;;
-      webp) ct="image/webp" ;;
-      ico) ct="image/x-icon" ;;
-    esac
-    cp "$tmp" "$cachef.t.$$" 2>/dev/null && mv -f "$cachef.t.$$" "$cachef" && chmod 644 "$cachef" 2>/dev/null
-    printf '%s\n' "$ct" > "$ctf.t.$$" && mv -f "$ctf.t.$$" "$ctf" && chmod 644 "$ctf" 2>/dev/null
-    rm -f "$negf" "$tmp"
+  rm -f "$tmp" "$tmp.html"
+  ok_ct=""
+  if fetch_domain "$d"; then
+    :
+  elif [ "$d" != "$etld" ] && fetch_domain "$etld"; then
+    :
+  elif [ -s "$etag_c" ] && [ -s "$etag_ct" ] && [ $((now - $(date -r "$etag_c" +%s 2>/dev/null || echo 0))) -lt 604800 ]; then
+    # 主域正缓存复用兜底
+    cp "$etag_c" "$cachef.t.$$" 2>/dev/null && mv -f "$cachef.t.$$" "$cachef" && chmod 644 "$cachef" 2>/dev/null
+    printf '%s\n' "$(head -1 "$etag_ct")" > "$ctf.t.$$" && mv -f "$ctf.t.$$" "$ctf" && chmod 644 "$ctf" 2>/dev/null
+    rm -f "$negf" "$tmp" "$tmp.html"
     return 0
+  else
+    rm -f "$tmp" "$tmp.html"
+    return 1
   fi
-  rm -f "$tmp"
-  return 1
+  ct="$ok_ct"
+  cp "$tmp" "$cachef.t.$$" 2>/dev/null && mv -f "$cachef.t.$$" "$cachef" && chmod 644 "$cachef" 2>/dev/null
+  printf '%s\n' "$ct" > "$ctf.t.$$" && mv -f "$ctf.t.$$" "$ctf" && chmod 644 "$ctf" 2>/dev/null
+  # 同时写主域缓存（供其它未单独缓存的子域复用，前提是主域无冲突）
+  if [ ! -s "$etag_c" ] && [ "$etld" != "$d" ]; then
+    cp "$cachef" "$etag_c" 2>/dev/null && printf '%s\n' "$ct" > "$etag_ct" 2>/dev/null
+  fi
+  rm -f "$negf" "$tmp" "$tmp.html"
+  return 0
 }
 
 fetch_failed=0
@@ -162,7 +209,6 @@ if [ "$got_lock" = "1" ]; then
   fetch_and_save || fetch_failed=1
   rmdir "$LDIR" 2>/dev/null
 else
-  # 等锁超时再复查一次缓存
   [ -s "$cachef" ] && [ -s "$ctf" ] || fetch_failed=2
 fi
 

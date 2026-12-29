@@ -374,9 +374,13 @@ fi
 add_cron "10 6 * * * $MONITOR/selftest.sh"         "monitor/selftest.sh"
 add_cron "*/15 * * * * $MONITOR/miot.sh 4"         "monitor/miot.sh"
 add_cron "35 3 * * * $MONITOR/backup.sh run"       "monitor/backup.sh"
+add_cron "* * * * * $MONITOR/termctl.sh guard"     "monitor/termctl.sh"
+add_cron "*/10 * * * * $MONITOR/icon_auto.sh"      "monitor/icon_auto.sh"
 if [ "$DRY" = 0 ] && [ "$SANDBOX" = 0 ]; then
 	[ -f "$MONITOR/domain_rules_sync.sh" ] && sh "$MONITOR/domain_rules_sync.sh" >/dev/null 2>&1
 	[ -f "$MONITOR/svc_icon_init.sh" ] && ( sh "$MONITOR/svc_icon_init.sh" >/dev/null 2>&1 & )
+	[ -f "$MONITOR/termctl.sh" ] && sh "$MONITOR/termctl.sh" apply >/dev/null 2>&1
+	if [ ! -f "$MONITOR/.icon_auto_manual_off" ]; then touch "$MONITOR/icon_auto" 2>/dev/null; fi
 fi
 if [ "$DRY" = 0 ] && [ "$SANDBOX" = 0 ]; then
 	# 本机 BusyBox crond 收到 SIGHUP 会退出，绝不能用 kill -HUP；统一走 init.d restart + crond_guard

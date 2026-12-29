@@ -16,3 +16,7 @@ svc_sogou	s2	www.sogou.com
 svc_npm	s2	npmjs.org
 svc_unicom	s2	www.10010.com
 svc_opposys	s2	oppo.com
+svc_alicdn	s2	aliyun.com
+svc_tencentcdn	s2	cloud.tencent.com
+svc_ddns	url	https://www.duckdns.org/favicon.ico
+tianya	url	https://web.archive.org/web/2id_/http://www.tianya.cn/favicon.ico

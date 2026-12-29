@@ -26,7 +26,7 @@ esac
 mkdir -p "$ICONS" 2>/dev/null
 
 # 已知通用占位图 md5（Google 726B 地球、DDG 4286B 地球、应用宝 29835B 默认图等）
-PH_MD5=" b8a0bf372c762e966cc99ede8682bc71 95ac6da14da2b32a759491d0197c8181 5415af037bee87454c6b18b243bfa8fb 1b265873a6a11a032d79de1ae1ff08ff 2e20b3ff01cb18afc204b0d684b3d424 a981eac16aa5313d252c39c641526845 "
+PH_MD5=" b8a0bf372c762e966cc99ede8682bc71 95ac6da14da2b32a759491d0197c8181 5415af037bee87454c6b18b243bfa8fb 1b265873a6a11a032d79de1ae1ff08ff 2e20b3ff01cb18afc204b0d684b3d424 a981eac16aa5313d252c39c641526845 ab1fb25b83d4b333ea661a84bd298b2e "
 is_ph() {
   [ -f "$1" ] || return 1
   m=$(md5sum "$1" 2>/dev/null | cut -d' ' -f1)
@@ -51,16 +51,22 @@ lock_src() {
 save_ok() {
   sk_name="$1"
   if ! lock_src; then rm -f "$TMP.icon"; return 1; fi
-  # 跨卡重复保护：先按字节数筛同大小候选（1 次 ls 进程），只对同大小 0~2 个文件算 md5 —— 绝不对全目录 2000+ PNG 逐个算 md5（USB 上 >8s 会导致并发抢锁超时丢来源标签）
+  # 跨卡重复保护：App 卡之间严格拒绝相同 MD5（防错套同公司/推广图标）；
+  # 但 svc_* / site_* 网站与服务卡属于站点 favicon，同品牌不同服务（如阿里云 OSS 与阿里云 CDN、腾讯云与腾讯云 CDN）合法共享品牌图标，不做 MD5 拦截。
   nsize=$(wc -c < "$TMP.icon" 2>/dev/null | tr -d ' ')
   nmd5=$(md5sum "$TMP.icon" 2>/dev/null | cut -d' ' -f1)
   dup=""
-  if [ -n "$nsize" ] && [ -n "$nmd5" ]; then
-    cands=$(ls -ln "$ICONS" 2>/dev/null | awk -v s="$nsize" -v self="$ID.png" '$5 == s && $NF != self && $NF ~ /\.png$/ {print "'"$ICONS"'/"$NF}' | tr '\n' ' ')
-    if [ -n "$cands" ]; then
-      dup=$(md5sum $cands 2>/dev/null | awk -v m="$nmd5" '{ if ($1 == m) { print $2; exit } }')
-    fi
-  fi
+  case "$ID" in
+    svc_*|site_*) dup="" ;;
+    *)
+      if [ -n "$nsize" ] && [ -n "$nmd5" ]; then
+        cands=$(ls -ln "$ICONS" 2>/dev/null | awk -v s="$nsize" -v self="$ID.png" '$5 == s && $NF != self && $NF ~ /\.png$/ {print "'"$ICONS"'/"$NF}' | tr '\n' ' ')
+        if [ -n "$cands" ]; then
+          dup=$(md5sum $cands 2>/dev/null | awk -v m="$nmd5" '{ if ($1 == m) { print $2; exit } }')
+        fi
+      fi
+      ;;
+  esac
   if [ -n "$dup" ]; then
     rm -f "$TMP.icon"
     rmdir "$LOCKD" 2>/dev/null || true
@@ -108,14 +114,15 @@ dl_icon() {
     *google.com*|*googleusercontent.com*|*apple.com*|*apple.com.cn*|*mzstatic.com*)
       order="proxy direct" ;;
     *)
-      order="$4" ;;
+      order=${4:-"proxy direct"} ;;
   esac
   [ -z "$order" ] && order="direct proxy"
 
   for mode in $order; do
     rm -f "$dk_out"
     if [ "$mode" = "proxy" ] && [ -n "$PX" ]; then cpx="$PX"; else cpx=""; fi
-    curl $cpx -fsSL -m 12 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0" -o "$dk_out" "$dk_url" </dev/null 2>/dev/null || true
+    # 加 -k：部分站点（如已关停或运维松懈的国内站）HTTPS 证书过期，公共图标下载后仍需过 imgcheck 魔数校验，无安全风险
+    curl $cpx -k -fsSL -m 8 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0" -o "$dk_out" "$dk_url" </dev/null 2>/dev/null || true
     if [ -s "$dk_out" ] && ! is_ph "$dk_out" && lua "$LUA" imgcheck "$dk_out" "$dk_minb" >/dev/null 2>&1; then
       return 0
     fi
@@ -284,35 +291,46 @@ IS_SITE=0
 case "$ID" in site_*|svc_*) IS_SITE=1 ;; esac
 case "$PKG" in *.com|*.cn|*.net|*.org) IS_SITE=1 ;; esac
 [ "$IS_SITE" = "0" ] && exit 1
-if [ -z "$DOM" ] && [ -f "$MON/app_domains.tsv" ]; then
-  DOM=$(awk -F'|' -v id="$ID" '$1==id && ($2=="suffix" || $2=="exact") && $4+0 > b { b=$4+0; d=tolower($3) } END { sub(/^\*\./, "", d); print d }' "$MON/app_domains.tsv" 2>/dev/null)
-fi
-case "$DOM" in *[!A-Za-z0-9.-]*) DOM="" ;; esac
-[ -z "$DOM" ] && exit 1
 
-# 3a 官网 favicon.ico 直连/代理（快路径，先跑不用解析 HTML）
-if dl_icon "https://$DOM/favicon.ico" "$TMP.icon" 40; then save_ok fav && exit 0; fi
-if dl_icon "https://$DOM/apple-touch-icon.png" "$TMP.icon" 40; then save_ok fav && exit 0; fi
-# 3b 首页 HTML link[rel=icon] 提取
-for cpx in "" "$PX"; do
-  rm -f "$TMP.html"
-  page_out=$(curl $cpx -sL -m 10 -A "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15" -w '\n%{url_effective}' "https://$DOM/" </dev/null 2>/dev/null)
-  [ -z "$page_out" ] && continue
-  base_url=$(printf '%s' "$page_out" | tail -1)
-  case "$base_url" in http://*|https://*) ;; *) base_url="https://$DOM/" ;; esac
-  printf '%s' "$page_out" > "$TMP.html"
-  links=$(lua "$MON/siteicon.lua" "$TMP.html" "$base_url" 2>/dev/null)
-  rm -f "$TMP.html"
-  n=0
-  for u in $links; do
-    u=$(printf '%s' "$u" | tr -d " \r\n\t\"'<>")
-    u=$(printf '%s' "$u" | tr -cd 'A-Za-z0-9:/?&=._~%+-')
-    case "$u" in http://*|https://*) ;; *) continue ;; esac
-    if dl_icon "$u" "$TMP.icon" 40; then save_ok fav && exit 0; fi
-    n=$((n + 1)); [ "$n" -ge 4 ] && break
+# 收集该条目在 app_domains.tsv 里的全部 suffix/exact 域名（最多 6 个，按优先级排序），逐一尝试而不是只试一个
+DOMS=""
+if [ -n "$DOM" ]; then DOMS="$DOM"; fi
+if [ -f "$MON/app_domains.tsv" ]; then
+  EXTRA_DOMS=$(awk -F'|' -v id="$ID" '$1==id && ($2=="suffix" || $2=="exact") { d=tolower($3); sub(/^\*\./, "", d); if (d ~ /^[a-z0-9.-]+\.[a-z]+$/) printf "%04d\t%s\n", 1000-($4+0), d }' "$MON/app_domains.tsv" 2>/dev/null | sort -u -k1,1 -k2,2 | awk -F'\t' '!seen[$2]++{print $2; c++; if(c>=6) exit}' | tr '\n' ' ')
+  DOMS="$DOMS $EXTRA_DOMS"
+fi
+# 对 dpdns.org 这类主域无官网图标的免费动态 DNS 域，补充 www. 前缀也试试
+case "$DOMS" in *dpdns.org*) DOMS="$DOMS www.dpdns.org" ;; esac
+
+for dd in $DOMS; do
+  case "$dd" in *[!A-Za-z0-9.-]*|"") continue ;; esac
+  # 3a 官网 favicon.ico 直连（HTTPS -k + HTTP 兜底）
+  if dl_icon "https://$dd/favicon.ico" "$TMP.icon" 40; then save_ok fav && exit 0; fi
+  if dl_icon "http://$dd/favicon.ico" "$TMP.icon" 40; then save_ok fav && exit 0; fi
+  if dl_icon "https://$dd/apple-touch-icon.png" "$TMP.icon" 40; then save_ok fav && exit 0; fi
+  # 3b 首页 HTML link[rel=icon] 提取（HTTPS 失败再 HTTP）
+  for scheme in https http; do
+    for cpx in "" "$PX"; do
+      rm -f "$TMP.html"
+      page_out=$(curl $cpx -k -sL -m 7 -A "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15" -w '\n%{url_effective}' "$scheme://$dd/" </dev/null 2>/dev/null)
+      [ -z "$page_out" ] && continue
+      base_url=$(printf '%s' "$page_out" | tail -1)
+      case "$base_url" in http://*|https://*) ;; *) base_url="$scheme://$dd/" ;; esac
+      printf '%s' "$page_out" > "$TMP.html"
+      links=$(lua "$MON/siteicon.lua" "$TMP.html" "$base_url" 2>/dev/null)
+      rm -f "$TMP.html"
+      n=0
+      for u in $links; do
+        u=$(printf '%s' "$u" | tr -d " \r\n\t\"'<>")
+        u=$(printf '%s' "$u" | tr -cd 'A-Za-z0-9:/?&=._~%+-')
+        case "$u" in http://*|https://*) ;; *) continue ;; esac
+        if dl_icon "$u" "$TMP.icon" 40; then save_ok fav && exit 0; fi
+        n=$((n + 1)); [ "$n" -ge 3 ] && break
+      done
+    done
   done
+  # 3c Google s2
+  if dl_icon "https://www.google.com/s2/favicons?domain=$dd&sz=64" "$TMP.icon" 40; then save_ok fav && exit 0; fi
 done
-# 3c Google s2
-if dl_icon "https://www.google.com/s2/favicons?domain=$DOM&sz=64" "$TMP.icon" 40; then save_ok fav && exit 0; fi
 
 exit 1

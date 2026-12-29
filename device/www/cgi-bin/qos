@@ -1,0 +1,193 @@
+#!/bin/sh
+# qos CGI — 终端一键断网 / 一键限速 / 自定义限速 / 智能限速 / 实时状态 接口
+# GET/POST 参数同时兼容（本项目 uhttpd 常不传 POST body 给 CGI，前端 token 走 ?k= 无预检）
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+
+. /data/monitor/cgi-auth.sh
+tok=$(cgi_token)
+AUTH=/tmp/xq_live.auth
+now=$(date +%s)
+ok=0
+if [ -f "$AUTH" ]; then
+  ats=$(cut -f1 "$AUTH" 2>/dev/null); atok=$(cut -f2 "$AUTH" 2>/dev/null)
+  if [ "$atok" = "$tok" ] && [ -n "$ats" ] && [ $((now - ats)) -lt 300 ]; then ok=1; fi
+fi
+if [ $ok -ne 1 ] && [ -n "$tok" ]; then
+  c=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+  if [ "$c" = "200" ]; then ok=1; printf '%s\t%s\n' "$now" "$tok" > "$AUTH" 2>/dev/null; fi
+fi
+if [ $ok -ne 1 ]; then
+  printf 'Status: 401 Unauthorized\r\n\r\n'
+  printf '{"ok":false,"code":401,"msg":"unauthorized"}'
+  exit 0
+fi
+printf '\r\n'
+
+body=""
+if [ "$REQUEST_METHOD" = "POST" ]; then
+  bl=${CONTENT_LENGTH:-0}
+  case "$bl" in ""|*[!0-9]*) bl=0 ;; esac
+  [ "$bl" -gt 16384 ] && bl=16384
+  [ "$bl" -gt 0 ] && body=$(head -c "$bl" 2>/dev/null)
+fi
+urldec() {
+  printf '%s' "$1" | awk '{
+    out = ""; n = length($0)
+    for (i = 1; i <= n; i++) {
+      c = substr($0, i, 1)
+      if (c == "%") {
+        h = toupper(substr($0, i + 1, 2))
+        hi = index("0123456789ABCDEF", substr(h, 1, 1)) - 1
+        lo = index("0123456789ABCDEF", substr(h, 2, 1)) - 1
+        if (hi >= 0 && lo >= 0) { out = out sprintf("%c", hi * 16 + lo); i += 2 }
+        else { out = out c }
+      } else if (c == "+") { out = out " " } else { out = out c }
+    }
+    printf "%s", out
+  }'
+}
+param_dec() {
+  k="$1"
+  v=$(printf '%s' "$body" | tr '&' '\n' | sed -n "s/^$k=//p" | head -1)
+  [ -z "$v" ] && v=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n "s/^$k=//p" | head -1)
+  urldec "$v" | tr -d '\r\n'
+}
+
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin:$PATH
+MON=/data/monitor
+TC="$MON/termctl.sh"
+if [ ! -f "$TC" ]; then printf '{"ok":false,"msg":"termctl.sh 未部署"}'; exit 0; fi
+chmod 755 "$TC" 2>/dev/null || true
+
+action=$(param_dec action | tr -d ' ')
+
+case "$action" in
+  status)
+    pset=$(sh "$TC" status 2>/dev/null)
+    [ -z "$pset" ] && pset='{"smart":0,"onekey_up":1024,"onekey_down":2048,"smart_down":200000,"smart_up":50000}'
+    # 组装每个被限速 IP 的状态 + 实时速率（读 acct/rate.tsv，无 sleep，毫秒级返回）+ HTB 下行实际发送速率
+    awk -F'|' '
+      FILENAME=="/data/monitor/acct/rate.tsv" {
+        sp[$1]=$2+0; sd[$1]=$3+0; next
+      }
+      FILENAME=="/data/monitor/qos.conf" {
+        ip=$1; u=$2+0; d=$3+0; tag=$4
+        if (ip=="") next
+        if (!(ip in ord)) ord[ip]=++n
+        uu[ip]=u; dd[ip]=d; tg[ip]=tag; src[ip]="manual"
+        next
+      }
+      NF>=3 && $1!="" {
+        ip=$1; u=$2+0; d=$3+0
+        if (!(ip in ord)) ord[ip]=++n
+        if (!((ip in uu) && uu[ip]>0)) uu[ip]=u
+        if (!((ip in dd) && dd[ip]>0)) dd[ip]=d
+        if (!(ip in tg)) { tg[ip]="smart"; src[ip]="smart" }
+        next
+      }
+      END {
+        while ((getline l < "/data/monitor/blocked_clients") > 0) {
+          gsub(/[ \r\n]/,"",l)
+          if (l != "") blockedList[l] = 1
+        }
+        close("/data/monitor/blocked_clients")
+        for (b in blockedList) if (!(b in ord)) ord[b]=++n
+        for (k in ord) inv[ord[k]] = k
+        printf "["
+        f=1
+        for (i=1;i<=n;i++) {
+          ip = inv[i]
+          if (ip == "") continue
+          t = (ip in tg) ? tg[ip] : ""
+          u = (ip in uu) ? uu[ip] : 0
+          d = (ip in dd) ? dd[ip] : 0
+          isb = (ip in blockedList) ? 1 : 0
+          if (u==0 && d==0 && isb==0) continue
+          if (!f) printf ","; f=0
+          printf "{\"ip\":\"%s\",\"up_kbps\":%d,\"down_kbps\":%d,\"tag\":\"%s\",\"blocked\":%s,\"rate_up\":%d,\"rate_down\":%d}", \
+            ip, u, d, t, (isb ? "true" : "false"), sp[ip], sd[ip]
+        }
+        printf "]"
+      }' "$MON/acct/rate.tsv" "$MON/qos.conf" /tmp/qos_smart.tsv > /tmp/.qos_list_$$.txt
+    ql=$(cat /tmp/.qos_list_$$.txt 2>/dev/null); rm -f /tmp/.qos_list_$$.txt
+    [ -z "$ql" ] && ql="[]"
+    qdisc_lan=$(tc qdisc show dev br-lan 2>/dev/null | head -1)
+    qdisc_mi=$(tc qdisc show dev br-miot 2>/dev/null | head -1)
+    printf '{"ok":true,"preset":%s,"limits":%s,"qdisc_lan":"%s","qdisc_miot":"%s"}\n' "$pset" "$ql" "$qdisc_lan" "$qdisc_mi"
+    ;;
+  set)
+    ip=$(param_dec ip | tr -d ' \r\n\t')
+    up=$(param_dec up | tr -cd '0-9'); [ -z "$up" ] && up=0
+    down=$(param_dec down | tr -cd '0-9'); [ -z "$down" ] && down=0
+    sh "$TC" set "$ip" "$up" "$down" custom
+    ;;
+  clear)
+    ip=$(param_dec ip | tr -d ' \r\n\t')
+    sh "$TC" clear "$ip"
+    ;;
+  onekey)
+    ip=$(param_dec ip | tr -d ' \r\n\t')
+    sh "$TC" onekey "$ip"
+    ;;
+  onekey_all)
+    sh "$TC" onekey_all
+    ;;
+  onekey_ips)
+    ips=$(param_dec ips | tr -d ' \t\r\n')
+    sh "$TC" onekey_ips "$ips"
+    ;;
+  preset)
+    u=$(param_dec up | tr -cd '0-9'); [ -z "$u" ] && u=1000
+    d=$(param_dec down | tr -cd '0-9'); [ -z "$d" ] && d=2000
+    sd=$(param_dec smart_down | tr -cd '0-9')
+    su=$(param_dec smart_up | tr -cd '0-9')
+    if [ -n "$sd" ] && [ -n "$su" ]; then
+      sh "$TC" preset "$u" "$d" "$sd" "$su" >/dev/null 2>&1
+    else
+      sh "$TC" preset "$u" "$d" >/dev/null 2>&1
+    fi
+    # 如果一键档位改了，把已有 tag=onekey 的限速项同步刷成新档位
+    if awk -F'|' '$4=="onekey"{f=1} END{exit !f}' "$MON/qos.conf" 2>/dev/null; then
+      awk -F'|' -v u="$u" -v d="$d" 'BEGIN{OFS="|"} { if($4=="onekey"){$2=u;$3=d} print }' "$MON/qos.conf" > /tmp/.qoscfg.$$ && cat /tmp/.qoscfg.$$ > "$MON/qos.conf" && rm -f /tmp/.qoscfg.$$
+      sh "$TC" apply >/dev/null 2>&1
+    fi
+    echo '{"ok":true}'
+    ;;
+  reset)
+    sh "$TC" reset_limits
+    ;;
+  smart)
+    on=$(param_dec on | tr -cd '0-9'); [ -z "$on" ] && on=0
+    sd=$(param_dec smart_down | tr -cd '0-9'); [ -z "$sd" ] && sd=200000
+    su=$(param_dec smart_up | tr -cd '0-9'); [ -z "$su" ] && su=50000
+    sh "$TC" smart "$on" "$sd" "$su"
+    ;;
+  block)
+    ip=$(param_dec ip | tr -d ' \r\n\t')
+    sh "$TC" block "$ip"
+    ;;
+  block_ips)
+    ips=$(param_dec ips | tr -d ' \t\r\n')
+    on=$(param_dec on | tr -cd '01'); [ -z "$on" ] && on=1
+    sh "$TC" block_ips "$ips" "$on"
+    ;;
+  unblock)
+    ip=$(param_dec ip | tr -d ' \r\n\t')
+    sh "$TC" unblock "$ip"
+    ;;
+  *)
+    printf '{"ok":false,"msg":"unknown action: %s"}\n' "$action"
+    ;;
+esac
+exit 0

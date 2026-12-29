@@ -518,4 +518,36 @@ sh /data/monitor/recat.sh all 50
   - `kw`：支持空格分隔多个关键词。
 - **导入零阻塞**：`import` 单次 awk 解析 + `mkdir` 锁原子写 `custom-apps.tsv`（自动补 `app_domains.tsv` 域名特征到第 5 列）后**立刻返回**（约 0.2 s，`added`/`skipped` 幂等）。图标写进 `/tmp/appimp_queue.tsv` 由**单个后台工人**先按精确包名 `ifetch.sh` 拉、失败再退商店直给图 URL（过 `imgcheck` ≥40 B + 占位图 md5 黑名单）；前端把已导入项立即标 `have=yes` 隐藏，并每 4 秒轮询刷新列表让图标自动长出来。
 - **图标显示与缓存刷新**：`apps_list.lua` 仅在对应 PNG 存在且 >200 B 时下发 `icon=<id>`（否则 `icon=""` 让前端画首字圆标），`cgi-bin/apps` 额外下发版本字段 `iv`（含 `.icons_seq` 计数与目录 mtime，图标变动时递增）；前端所有卡片图 URL 一律 `iconUrlOf` 拼 `?v=<iv>`，图片加载失败只记入响应式 `badIcons` 映射（不改 DOM `display:none`），换图后 URL 变化立即自动恢复。
-- **`icon_pins.tsv`**：支持三种锁定类型——`id<TAB>trackid<TAB><itunes数字ID>`（精确 App Store 查档）、`id<TAB>site<TAB><域名>`（精确官网图标）、`id<TAB>s2<TAB><域名>`（产品官方域名的 favicon 服务图，如 `app.mi.com`、`docs.qq.com`），由 `iconfix.sh` 与手动补缺优先使用；天涯社区等确实无任何官方源的条目宁可留空画「天」字圆标，也不套其它 App 图标。
+
+## 15. 终端断网 / 限速：规则写了却不生效（2026-12-29）
+
+### 症状
+- 给某台终端设了限速或「一键断网」，面板显示成功，但设备实际照常满速上网。
+
+### 根因
+- 小米原厂固件开了 NSS 硬件转发加速（`qca_nss_sfe` / `qca_nss_ppe` / `ecm`）。已建立的转发流被卸到 NSS，根本不经过 netfilter 的 `FORWARD` 链，`iptables` 计数与 `tc` 限速都看/拦不到；Clash 的 REDIRECT 也在本机 `INPUT` 路径上终结，只封 `FORWARD` 拦不住走 Clash 的设备。
+
+### 根治方案
+- 后端引擎 `device/root/termctl.sh`：
+  - 下行：`br-lan` / `br-miot` 上挂 HTB（句柄 `1:` / `2:`），按目的 IP 分类限速。
+  - 上行：`XQOS_IN` 链配合 `hashlimit`，挂在 `FORWARD` 与 `INPUT`；同时用 `SKIP_HWNAT4QOS` 标记把被限速终端的流排除出 NSS 硬件加速，保证进入 `tc`。
+  - 断网：`XQBLK` 链同时封 `FORWARD` 与 `INPUT`（覆盖 Clash 本地转发）。
+  - 持久配置在 `/data/monitor/qos.conf`、`qos_preset.conf`、`blocked_clients`；`termctl.sh guard` 每 10 分钟由 cron 拉起校验，`apply` 可手工重放规则。
+- 接口 `device/www/cgi-bin/qos` 与前端「行为管理 → 终端」的「断网 / 一键限速 / 自定义限速 / 智能限速 / 清除」按钮对接。
+- 实测（192.168.31.238，限 2560/10240 Kbps）：下行 1.26 MB/s、上行 330 KB/s；清除后恢复 46.7 MB/s。
+
+## 16. Google Play 搜刮 / 大图批次：卡死、OOM 与误删工作目录（2026-12-29）
+
+### 症状
+- `play_sweep.sh` 跑起来没多久被杀（Killed），或搜刮中途报找不到临时目录；`appsearch` 一次全量返回很慢。
+- 日志显示 `play_sweep.sh: line ...: can't cd` 之类，随后批次计数全空。
+
+### 根因
+- BusyBox ash 的 `trap ... EXIT` 会被 `$(...)` 子 shell 与后台子 shell 继承：父脚本删除临时目录时，后台子进程也会再次触发，导致工作目录（缓存/中间文件）被提前删掉，批次循环变量失效。
+- 一次并发 200 个 `curl` 下载 Play 列表/详情，把路由内存打爆（OOM）。
+
+### 根治方案
+- **禁止 `trap ... EXIT`**：只用 `trap ... INT TERM HUP` + 显式 `exit 1`，并在脚本末尾显式清理临时目录。
+- 预先把查询按每 8 个 URL 切批，每批 `wait` 后用单次 Lua 解析，避免大批量并发 curl；结果缓存 `/tmp/.play_sweep_cache_*.tsv`（20 分钟过期，过期自动重跑）。
+- `play_parse.lua` 解析 Play 搜索页（zh_CN），列表页从 `<a href="/store/apps/details?id=...">` 取包名、标题、图标 URL；名称去掉前缀 `Icon image `。
+- 搜刮入口：`device/www/cgi-bin/appsearch`（`src=play` 支持 `list=hot` 全量约 2357 个、`list=top` 精选约 309 个、`kw` 关键词；`limit` 上限 5000），`device/root/play_sweep.sh` 可独立运行（`top` 实测约 36 s，`hot` 约 75–196 s）。

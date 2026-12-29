@@ -38,7 +38,7 @@ TMPD="/tmp/cd.$$"
 BTMP="/tmp/bc.$$"
 RTMP="/tmp/rm.$$"
 PTMP="/tmp/po.$$"
-cleanup() { rm -f "$TMPU" "$TMPD" "$BTMP" "$RTMP" "$PTMP"; }
+cleanup() { rm -f "$TMPU" "$TMPD" "$BTMP" "$RTMP" "$PTMP" /tmp/.conns.$$; }
 trap cleanup EXIT
 trap 'cleanup; exit 1' HUP INT TERM
 touch "$BLOCKFILE" 2>/dev/null
@@ -91,6 +91,10 @@ case "$action" in
 esac
 
 if [ "$action" = "block" ] && [ -n "$ip" ]; then
+  # 统一走 termctl.sh（同时封 INPUT 与 FORWARD 并写 XQBLK，覆盖 Clash REDIRECT 与直连转发；内部同时维护 FORWARD xq-block 与 blocked_clients）
+  if [ -f /data/monitor/termctl.sh ]; then
+    /data/monitor/termctl.sh block "$ip" >/dev/null 2>&1 || true
+  fi
   if ! iptables -C FORWARD -s "$ip" -m comment --comment xq-block -j DROP 2>/dev/null &&
      ! iptables -I FORWARD 1 -s "$ip" -m comment --comment xq-block -j DROP 2>/dev/null; then
     printf '{"ok":false,"msg":"iptables block failed"}'; exit 0
@@ -109,6 +113,9 @@ if [ "$action" = "unblock" ] && [ -n "$ip" ]; then
   fi
   mv -f "$BTMP" "$BLOCKFILE" || { printf '{"ok":false,"msg":"cannot save block state"}'; exit 0; }
   while iptables -D FORWARD -s "$ip" -m comment --comment xq-block -j DROP 2>/dev/null; do :; done
+  if [ -f /data/monitor/termctl.sh ]; then
+    /data/monitor/termctl.sh unblock "$ip" >/dev/null 2>&1 || true
+  fi
   printf '{"ok":true,"ip":"%s","blocked":false}' "$ip"; exit 0
 fi
 if [ "$action" = "remark" ] && [ -n "$ip" ]; then
@@ -162,11 +169,24 @@ if [ "$action" = "history" ]; then
   printf ']'; exit 0
 fi
 
-# default: clients list
+# default: clients list（附加：每终端实时连接数 conns + 限速字段 limit_up/limit_down/limit_tag）
 /data/monitor/rate.sh 2>/dev/null
 awk -F'\t' '{ print $1, $2 }' /tmp/ctmon/tot.tsv 2>/dev/null > "$TMPU"
 awk -F'\t' '{ print $1, $3 }' /tmp/ctmon/tot.tsv 2>/dev/null > "$TMPD"
-awk -v bf="$BLOCKFILE" -v rf="$REMARKFILE" -v rtf="$REMARK_TSV" -v pf="$POLICYFILE" -v acc="$ACC" -v day="$(date +%Y-%m-%d)" -v lu="$TMPU" -v ld="$TMPD" '
+# 单遍 awk 统计 nf_conntrack 各源 IP 的活跃连接数（原方向 src 属于 192.168.31/32 且目标非本网段=外连或到网关）
+CONN_FILE=/tmp/.conns.$$
+awk '
+  {
+    p = index($0, "src=")
+    if (p == 0) next
+    s = substr($0, p + 4)
+    sp = index(s, " ")
+    if (sp == 0) next
+    ip = substr(s, 1, sp - 1)
+    if (ip ~ /^192\.168\.(31|32)\./) cnt[ip]++
+  }
+  END { for (k in cnt) printf "%s\t%d\n", k, cnt[k] }' /proc/net/nf_conntrack 2>/dev/null > "$CONN_FILE"
+awk -v bf="$BLOCKFILE" -v rf="$REMARKFILE" -v rtf="$REMARK_TSV" -v pf="$POLICYFILE" -v acc="$ACC" -v day="$(date +%Y-%m-%d)" -v lu="$TMPU" -v ld="$TMPD" -v cf="$CONN_FILE" -v qf="/data/monitor/qos.conf" -v sf="/tmp/qos_smart.tsv" '
   BEGIN {
     while ((getline l < bf) > 0) { gsub(/[ \r]/, "", l); if (l != "") blocked[l] = 1 }
     while ((getline l < rf) > 0) { split(l, a, "|"); if (a[1] != "") remark[a[1]] = a[2] }
@@ -219,6 +239,9 @@ awk -v bf="$BLOCKFILE" -v rf="$REMARKFILE" -v rtf="$REMARK_TSV" -v pf="$POLICYFI
     }
     while ((getline l < lu) > 0) { split(l, z, " "); if (z[1] != "") live_up[z[1]] = z[2] }
     while ((getline l < ld) > 0) { split(l, z, " "); if (z[1] != "") live_dn[z[1]] = z[2] }
+    while ((getline l < cf) > 0) { split(l, cc, "\t"); if (cc[1] != "") conns[cc[1]] = cc[2] }
+    while ((getline l < sf) > 0) { split(l, sq, "\t"); if (sq[1] != "") { su[sq[1]] = sq[2]+0; sd[sq[1]] = sq[3]+0; sflag[sq[1]] = 1 } }
+    while ((getline l < qf) > 0) { split(l, q, "|"); if (q[1] != "") { lu2[q[1]] = q[2]+0; ld2[q[1]] = q[3]+0; lt[q[1]] = (q[4]=="onekey" ? "onekey" : "custom") } }
     # 同一设备可能在 dhcp.leases 有旧 IP、在 ARP 有另一个 IP，或跨 192.168.31/32 两段：
     # 先按 IP 累计流量/速率，再按 MAC 合并成一条，展示 IP 取“在线优先、今日流量大”。
     printf "["
@@ -256,8 +279,13 @@ awk -v bf="$BLOCKFILE" -v rf="$REMARKFILE" -v rtf="$REMARK_TSV" -v pf="$POLICYFI
       if (!first) printf ","
       first = 0
       host = H[ip]; ru = (mac in mremark) ? mremark[mac] : remark[ip]; ptxt = pol[ip]
-      printf "{\"ip\":\"%s\",\"mac\":\"%s\",\"host\":\"%s\",\"remark\":\"%s\",\"online\":%s,\"blocked\":%s,\"policy\":\"%s\",\"today_up\":%d,\"today_down\":%d,\"rate_up\":%d,\"rate_down\":%d,\"total_up\":%d,\"total_down\":%d,\"model\":\"%s\",\"pname\":\"%s\",\"pcat\":\"%s\",\"pbrand\":\"%s\",\"ppid\":\"%s\",\"dicon\":\"%s\"}", jesc(ip), jesc(M[ip]), jesc(host), jesc(ru), ((mac in mac_online) ? "true" : "false"), (ip in blocked ? "true" : "false"), jesc(ptxt), sum_tu[mac], sum_td[mac], sum_ru[mac], sum_rd[mac], sum_tu_all[mac], sum_td_all[mac], jesc((mac in v6model ? v6model[mac] : "")), jesc((mac in v6name ? v6name[mac] : "")), jesc((mac in v6cat ? v6cat[mac] : "")), jesc((mac in v6brand ? v6brand[mac] : "")), jesc((mac in v6pid ? v6pid[mac] : "")), jesc((mac in v6model ? v6model[mac] : ""))
+      lup = (ip in lu2 ? lu2[ip] : 0); ldn = (ip in ld2 ? ld2[ip] : 0); ltag = (ip in lt ? lt[ip] : "")
+      if (lup == 0 && (ip in su)) lup = su[ip]
+      if (ldn == 0 && (ip in sd)) ldn = sd[ip]
+      if (ltag == "" && ((ip in sflag) && (lup > 0 || ldn > 0))) ltag = "smart"
+      cn = (ip in conns ? conns[ip] : 0)
+      printf "{\"ip\":\"%s\",\"mac\":\"%s\",\"host\":\"%s\",\"remark\":\"%s\",\"online\":%s,\"blocked\":%s,\"policy\":\"%s\",\"today_up\":%d,\"today_down\":%d,\"rate_up\":%d,\"rate_down\":%d,\"total_up\":%d,\"total_down\":%d,\"model\":\"%s\",\"pname\":\"%s\",\"pcat\":\"%s\",\"pbrand\":\"%s\",\"ppid\":\"%s\",\"dicon\":\"%s\",\"conns\":%d,\"limit_up\":%d,\"limit_down\":%d,\"limit_tag\":\"%s\"}", jesc(ip), jesc(M[ip]), jesc(host), jesc(ru), ((mac in mac_online) ? "true" : "false"), (ip in blocked ? "true" : "false"), jesc(ptxt), sum_tu[mac], sum_td[mac], sum_ru[mac], sum_rd[mac], sum_tu_all[mac], sum_td_all[mac], jesc((mac in v6model ? v6model[mac] : "")), jesc((mac in v6name ? v6name[mac] : "")), jesc((mac in v6cat ? v6cat[mac] : "")), jesc((mac in v6brand ? v6brand[mac] : "")), jesc((mac in v6pid ? v6pid[mac] : "")), jesc((mac in v6model ? v6model[mac] : "")), cn, lup, ldn, ltag
     }
     printf "]"
   }' /tmp/dhcp.leases /proc/net/arp
-rm -f "$TMPU" "$TMPD"
+rm -f "$TMPU" "$TMPD" "$CONN_FILE"
