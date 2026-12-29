@@ -83,11 +83,12 @@ fn metrics_json() -> String {
 
     let load_text = read("/proc/loadavg");
     let load: Vec<&str> = load_text.split_whitespace().collect();
+    // /proc/loadavg 固定两位小数；与 shell 版 awk 原样输出保持字节一致（"2.70" 不能变 "2.7"）
     let load_value = |index: usize| -> String {
         load.get(index)
             .and_then(|v| v.parse::<f64>().ok())
-            .map(|v| v.to_string())
-            .unwrap_or_else(|| "0".to_owned())
+            .map(|v| format!("{:.2}", v))
+            .unwrap_or_else(|| "0.00".to_owned())
     };
     let (running, processes) = load
         .get(3)
@@ -149,13 +150,15 @@ fn metrics_json() -> String {
                 temperature /= 1000;
             }
             max_temperature = max_temperature.max(temperature);
-            temperatures.push((zone, temperature));
+            temperatures.push((name, zone, temperature));
         }
     }
-    temperatures.sort_by_key(|(zone, _)| *zone);
+    // 与 shell 版 glob（/sys/class/thermal/thermal_zone*/temp）的字典序一致：
+    // thermal_zone0,1,10,11,12,2,...，而不是按 zone 数值排序
+    temperatures.sort_by(|a, b| a.0.cmp(&b.0));
     let temperatures_json = temperatures
         .iter()
-        .map(|(zone, temp)| format!("{{\"zone\":{},\"t\":{}}}", zone, temp))
+        .map(|(_, zone, temp)| format!("{{\"zone\":{},\"t\":{}}}", zone, temp))
         .collect::<Vec<_>>()
         .join(",");
 
@@ -197,7 +200,7 @@ fn metrics_json() -> String {
         "{{\"cpu\":{{\"total\":{},\"idle\":{}}},\
          \"mem\":{{\"total\":{},\"available\":{},\"swap_total\":{},\"swap_free\":{}}},\
          \"load\":{{\"l1\":{},\"l5\":{},\"l15\":{},\"run\":{},\"procs\":{}}},\
-         \"uptime\":{},\"disk\":{{\"r\":{},\"w\":{}}},\"temp\":{}{} ,\
+         \"uptime\":{},\"disk\":{{\"r\":{},\"w\":{}}},\"temp\":{}{},\
          \"cores\":[{}],\"temps\":[{}],\"ctr\":{{{}}}}}",
         aggregate.total,
         aggregate.idle,

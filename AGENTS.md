@@ -208,6 +208,7 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 | 第三方资料与引用出处 | [docs/REFERENCES.md](docs/REFERENCES.md) |
 | 改前端 | [webui/](webui/)（Vue3 + Vite，`pnpm build`） |
 | 改设备脚本 | [device/root/](device/root/) 与 [device/www/cgi-bin/](device/www/cgi-bin/) |
+| Rust 加速模块（metrics、ctmon 等）/ 交叉编译 | [docs/RUST_MIGRATION.md](docs/RUST_MIGRATION.md) |
 
 ---
 

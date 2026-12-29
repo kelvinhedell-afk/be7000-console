@@ -7,6 +7,11 @@
 # 按连接五元组算增量，归属到设备（IPv4 取源地址；IPv6 经邻居表 MAC 映射回 IPv4），
 # 累计写到 /tmp/ctmon/tot.tsv（ip<TAB>up<TAB>down，与 acct/cur.tsv 同格式），每 20 轮检查点到 acct/ct_tot.tsv。
 # 只统计“设备 → 非私网”的连接：设备访问路由器自身 / 局域网 / docker 不算 WAN 流量。
+# 优先 Rust 常驻采集器（device/root/bin/be7000-ctmon）：进程内读 conntrack，不再每 3 秒 fork awk；
+# 二进制不存在时回退到下面的 shell 实现（日志/格式/pidfile 与 Rust 版一致）。
+if [ -x /data/monitor/bin/be7000-ctmon ]; then
+  exec /data/monitor/bin/be7000-ctmon
+fi
 ACC=/data/monitor/acct
 T=/tmp/ctmon
 PIDF=$T/ctmon.pid

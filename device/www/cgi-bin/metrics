@@ -21,7 +21,11 @@ fi
 printf 'Cache-Control: no-store\r\n'
 printf '\r\n'
 if [ -x /data/monitor/bin/be7000-metrics ]; then
-  exec /data/monitor/bin/be7000-metrics
+  # 先收输出再校验首尾大括号；二进制崩溃/输出坏 JSON 时回退到下方 awk 实现（不能只 exec：坏了就没有回退）
+  bout=$(/data/monitor/bin/be7000-metrics 2>/dev/null)
+  case "$bout" in
+    '{'*'}') printf '%s\n' "$bout"; exit 0 ;;
+  esac
 fi
 awk '
 BEGIN { nc = 0; zt = 0 }

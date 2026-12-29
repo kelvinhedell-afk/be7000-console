@@ -1,0 +1,17 @@
+[package]
+name = "be7000-ctmon"
+version = "0.1.0"
+edition = "2021"
+description = "BE7000 Console per-device traffic meter (conntrack byte deltas), Rust port of device/root/ctmon.sh"
+license = "MIT"
+
+[[bin]]
+name = "be7000-ctmon"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
+codegen-units = 1

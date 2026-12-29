@@ -4,7 +4,8 @@ webui/node_modules/
 webui/dist/
 .pnpm-store/
 .build/
-device/root/bin/be7000-metrics
+rust/target/
+rust/*/target/
 *.log
 
 # 运行时状态（不进仓库）
