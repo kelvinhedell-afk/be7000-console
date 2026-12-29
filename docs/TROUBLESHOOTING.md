@@ -498,3 +498,24 @@ sh /data/monitor/recat.sh all 50
 #   /mnt/usb-*/backups/scripts-before-libfix-<时间戳>/
 #   /mnt/usb-*/backups/icons-pre-verify-<时间戳>.tar.gz
 ```
+
+---
+
+## 14. 搜刮商店只有 40 条 / 已收录卡片难跳过 / 多张卡片显示「部落冲突」图标（2026-12-29）
+
+### 症状
+1. 行为管理 → 特征库 → 搜刮商店应用，选「应用宝 → 热门应用」点搜索只出约 40 条；大量结果右上角显示「已收录」，要一个个挑，体验别扭。
+2. 人民网、cnBeta、天涯社区、ChatGPT、Claude、Gemini、Google 同步、堡垒之夜、App Store、vivo 商店、拉勾等卡片，界面全部显示成「部落冲突」图标。
+
+### 根因与验证
+- **只有 40 条**：旧 `appsearch` 空关键词只拉 `https://sj.qq.com/popular-app-list` 与 `recommend-list` 两页（各约 20 条）且写死 `FNR<=60`。
+- **「部落冲突」串图实际是浏览器缓存 + 空图标识**：清洗替换旧错误图标后，`/icons/<id>.png` URL 不变，`uhttpd` 对静态图片带缓存头，浏览器继续用内存/磁盘里早先那张错图；同时旧 `apps_list.lua` 不看 PNG 文件在不在都输出 `icon=id`，文件缺失时 `<img>` 失败后元素样式残留。用 md5 与 16×16 像素相关矩阵拉全库比对验证：当时服务器上**只有 `coc.png` 一个文件是部落冲突图（31268 B, md5 `c9c0a9a0…`）**，其余被点名的卡片在盘上已是各自官方图或已无图。
+
+### 根治方案
+- **多源搜刮 `yyb_sweep.sh` + `yyb_parse.lua`**：并发抓取排行榜页、20 个应用分类页、游戏分类页与 46 个高频领域词搜索（每页 JSON 先用 `yyb_parse.lua` 剥掉超长 base64 `report_info` 再按条目截段，避免 `cate_name_new` 丢失或把导航 `category_name` 错当应用分类）。实测：
+  - `list=hot`（`limit` 默认 5000）：返回全池约 **2103** 个去重手机包（排除 `qqdownloader` 与 `com.tencent.pcgame.*` PC 包），约 **15 s**；其中约 190 个已收录会被**默认「隐藏已收录」**自动过滤，直接展示约 **1910** 个可勾选新应用（100 个/页分页）。
+  - `list=top`（热门精选）：核心榜单约 **326** 个，约 **2–3 s**。
+  - `kw`：支持空格分隔多个关键词。
+- **导入零阻塞**：`import` 单次 awk 解析 + `mkdir` 锁原子写 `custom-apps.tsv`（自动补 `app_domains.tsv` 域名特征到第 5 列）后**立刻返回**（约 0.2 s，`added`/`skipped` 幂等）。图标写进 `/tmp/appimp_queue.tsv` 由**单个后台工人**先按精确包名 `ifetch.sh` 拉、失败再退商店直给图 URL（过 `imgcheck` ≥40 B + 占位图 md5 黑名单）；前端把已导入项立即标 `have=yes` 隐藏，并每 4 秒轮询刷新列表让图标自动长出来。
+- **图标显示与缓存刷新**：`apps_list.lua` 仅在对应 PNG 存在且 >200 B 时下发 `icon=<id>`（否则 `icon=""` 让前端画首字圆标），`cgi-bin/apps` 额外下发版本字段 `iv`（含 `.icons_seq` 计数与目录 mtime，图标变动时递增）；前端所有卡片图 URL 一律 `iconUrlOf` 拼 `?v=<iv>`，图片加载失败只记入响应式 `badIcons` 映射（不改 DOM `display:none`），换图后 URL 变化立即自动恢复。
+- **`icon_pins.tsv`**：支持三种锁定类型——`id<TAB>trackid<TAB><itunes数字ID>`（精确 App Store 查档）、`id<TAB>site<TAB><域名>`（精确官网图标）、`id<TAB>s2<TAB><域名>`（产品官方域名的 favicon 服务图，如 `app.mi.com`、`docs.qq.com`），由 `iconfix.sh` 与手动补缺优先使用；天涯社区等确实无任何官方源的条目宁可留空画「天」字圆标，也不套其它 App 图标。

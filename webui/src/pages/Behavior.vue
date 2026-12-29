@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch } from 'vue'
 import { enqueue, dropPending } from '../queue'
-import { buildAppIndex, appOfHost, appOfVisitRow, isBackground, etld, loadAppCache, saveAppCache } from '../apps'
+import { buildAppIndex, appOfHost, appOfVisitRow, isBackground, etld, favUrl, loadAppCache, saveAppCache } from '../apps'
 import { cgiFetch, cgiJson } from '../cgi'
 
 const HOST = location.hostname
@@ -47,7 +47,7 @@ const scanItems = ref([])
 const scanSel = ref({})
 const scanBusy = ref(false)
 const scanMsg = ref('')
-const scanLimit = ref(2000)
+const scanLimit = ref(5000)
 const scanHideHave = ref(true)
 const scanPage = ref(1)
 const scanPerPage = ref(100)
@@ -478,7 +478,8 @@ async function loadDeviceApps() {
           const nm = a ? a.name : host
           const ak = a ? ('a:' + a.id) : ('d:' + host)
           acc[ip] = acc[ip] || {}
-          const e = acc[ip][ak] || (acc[ip][ak] = { id: a ? a.id : '', icon: a ? (a.icon || '') : '', iv: a ? (a.iv || '') : '', name: nm, n: 0, bytes: 0 })
+          const canF = !a || (a.id || '').indexOf('site_') === 0 || a.extra || a.cat === '常用网站'
+          const e = acc[ip][ak] || (acc[ip][ak] = { id: a ? a.id : '', icon: a ? (a.icon || '') : '', iv: a ? (a.iv || '') : '', fav: canF ? favUrl(host) : '', name: nm, n: 0, bytes: 0 })
           e.bytes += b
           e.n += 1
         }
@@ -508,9 +509,10 @@ async function loadDeviceApps() {
         const host = (e.question || {}).name
         if (!ip || !host || isBackground(host)) continue
         const a = appOfHost(appIndex.value, host)
-        const nm = a ? a.name : etld(host)
+        const nm = a ? a.name : host
+        const canF = !a || (a.id || '').indexOf('site_') === 0 || a.extra || a.cat === '常用网站'
         acc[ip] = acc[ip] || {}
-        const x = acc[ip][nm] || (acc[ip][nm] = { id: a ? a.id : '', icon: a ? (a.icon || '') : '', iv: a ? (a.iv || '') : '', name: nm, n: 0, bytes: 0 })
+        const x = acc[ip][nm] || (acc[ip][nm] = { id: a ? a.id : '', icon: a ? (a.icon || '') : '', iv: a ? (a.iv || '') : '', fav: canF ? favUrl(host) : '', name: nm, n: 0, bytes: 0 })
         x.n += 1
       }
     }
@@ -593,7 +595,7 @@ async function openDetail(c) {
     devDetail.value = {
       row: c, loading: false,
       apps: Object.keys(appHit).map(k => ({ name: k, n: appHit[k] })).sort((x, y) => y.n - x.n).slice(0, 8),
-      sites: Object.keys(siteHit).map(k => ({ name: k, n: siteHit[k] })).sort((x, y) => y.n - x.n).slice(0, 40)
+      sites: Object.keys(siteHit).map(k => ({ name: k, n: siteHit[k], fav: favUrl(k) })).sort((x, y) => y.n - x.n).slice(0, 40)
     }
   } catch (e) {
     devDetail.value = { row: c, loading: false, apps: [], sites: [], error: e.message }
@@ -720,7 +722,7 @@ async function loadIconStatus() {
   try { const s = await qcg('/iconsrc', 20000); iconSrc.value = (s && s.src) || {} } catch (e) { }
 }
 
-const SRC_NAMES = { itunes: 'App Store', yyb: '应用宝', play: 'Play', fav: '站点图标', manual: '手动', search: '旧索引' }
+const SRC_NAMES = { itunes: 'App Store', yyb: '应用宝', play: 'Play', fav: '官网图标', site: '官网图标', manual: '手动', search: '旧索引' }
 function srcOf(id) { return SRC_NAMES[iconSrc.value[id]] || '' }
 function iconUrlOf(id, a) {
   const iid = (a && a.icon) || ''
@@ -729,16 +731,29 @@ function iconUrlOf(id, a) {
   const v = (a && a.iv) || iconVer.value[id] || ''
   return ICON + useId + '.png' + (v ? '?v=' + v : '')
 }
-function onAppImgErr(a) {
-  const useId = (a && a.icon) || ''
-  if (useId) badIcons.value = { ...badIcons.value, [useId]: true }
-}
+const favIconErr = ref({})
+// 正在访问标签图标：有 App 官方图标用 App 图标；未归类域名或 site_/svc_ 服务卡允许用该站自身 favicon 兜底；失败再退回首字圆标
 function appIconSrc(a) {
   const iid = (a && a.icon) || ''
-  if (!iid || badIcons.value[iid]) return ''
-  const iv = (a && a.iv) || ''
-  return ICON + iid + '.png' + (iv ? '?v=' + iv : '')
+  if (iid && !badIcons.value[iid]) {
+    const iv = (a && a.iv) || ''
+    return ICON + iid + '.png' + (iv ? '?v=' + iv : '')
+  }
+  const fv = (a && a.fav) || ''
+  if (fv && !favIconErr.value[fv]) return fv
+  return ''
 }
+function onAppImgErr(a) {
+  const cur = appIconSrc(a)
+  const iid = (a && a.icon) || ''
+  if (iid && cur.indexOf('/icons/') >= 0) {
+    badIcons.value = { ...badIcons.value, [iid]: true }
+  } else if (a && a.fav) {
+    favIconErr.value = { ...favIconErr.value, [a.fav]: true }
+  }
+}
+function tagFav(a) { return (a && a.fav) || '' }
+function onSiteFavErr(f) { if (f) favIconErr.value = { ...favIconErr.value, [f]: true } }
 function scanIconUrl(it) {
   if (!it || !it.icon || scanImgErr.value[it.pkg]) return ''
   return it.icon
@@ -787,7 +802,7 @@ async function startIconFix() {
   try {
     await qcg('/iconfetch?action=fix', 15000, 'POST')
     await loadIconStatus()
-    toast.value = '已启动全量图标核对：后台按包名逐个精确重拉，耗时约 15~30 分钟，可随时离开页面'
+    toast.value = '已启动「后台补缺缺失图标」：只给没有图标的卡补官方图标（含服务卡），绝不覆盖已有好图标；少数官网关停/商店下架的应用会保持干净首字圆标'
   } catch (e) { toast.value = '启动失败：' + e.message } finally { iconBusy.value = '' }
 }
 let iconFixTimer = null
@@ -871,7 +886,7 @@ function scanTogglePage(on) {
 function scanToggleAllFresh(on) {
   if (!on) { scanSel.value = {}; return }
   const fresh = scanItems.value.filter(it => it.have !== 'yes')
-  if (fresh.length > 80 && !window.confirm('将勾选全部 ' + fresh.length + ' 个未收录应用（导入选集较大，建议先用关键词或分类缩小范围），确认全选？')) return
+  if (fresh.length > 300 && !window.confirm('将勾选全部 ' + fresh.length + ' 个未收录应用并加入特征库（图标在后台按包名自动拉取），确认全选？')) return
   const m = {}
   for (const it of fresh) m[it.pkg] = it
   scanSel.value = m
@@ -885,8 +900,8 @@ async function scanImport() {
   const cats = Array.from(new Set(list.map(x => x.cat || '工具'))).join(' / ')
   if (!window.confirm('把勾选的 ' + list.length + ' 个应用导入特征库？\n\n分类：' + cats + '\n图标：自动从商店下载')) return
   scanBusy.value = true
-  // uhttpd 对 URL 长度有限制（>6KB 直接断连），改为 POST body + 分批
-  const BATCH = 15
+  // uhttpd 对 URL 长度有限制，改为 POST body + 分批（后端单进程原子入库、图标后台队列拉取，单批毫秒级返回）
+  const BATCH = 60
   let processed = 0
   let addedTotal = 0
   let skippedTotal = 0
@@ -896,22 +911,27 @@ async function scanImport() {
       const chunk = list.slice(i, i + BATCH)
       const items = chunk.map(x => [x.pkg, (x.name || '').replace(/[;=|]/g, ' ').trim(), x.cat || '工具', x.icon || ''].join('=')).join(';')
       const body = 'action=import&items=' + encodeURIComponent(items)
-      const d = await qcg('/appsearch', 200000, 'POST', body)
+      const d = await qcg('/appsearch', 60000, 'POST', body)
       if (!d || d.ok !== true) throw new Error((d && d.msg) || '返回异常')
       processed += chunk.length
       addedTotal += (Number(d.added) || 0)
       skippedTotal += (Number(d.skipped) || 0)
       for (const x of chunk) okPkgs[x.pkg] = true
-      // 已导入的项立即标记已收录（开了隐藏已收录时会马上从列表消失，剩余全是可添加的新应用）
-      scanItems.value = scanItems.value.map(s => okPkgs[s.pkg] ? { ...s, have: 'yes' } : s)
+      // 已导入的项立即标记已收录（默认开着「隐藏已收录」，会马上从列表消失，不再碍事）
+      scanItems.value = scanItems.value.map(s => okPkgs[s.pkg] ? { ...s, have: 'yes', hit: s.name } : s)
       const sel = { ...scanSel.value }
       for (const x of chunk) delete sel[x.pkg]
       scanSel.value = sel
-      scanMsg.value = '导入中 ' + processed + '/' + list.length + '（新增 ' + addedTotal + '）…'
+      scanMsg.value = '正在录入 ' + processed + '/' + list.length + '（新增 ' + addedTotal + '）…'
     }
-    scanMsg.value = '导入完成：新增 ' + addedTotal + ' 个应用' + (skippedTotal ? '，跳过已收录 ' + skippedTotal + ' 个' : '') + '。图标已并行下载。'
+    scanMsg.value = '导入完成：新增 ' + addedTotal + ' 个应用' + (skippedTotal ? '，跳过已收录 ' + skippedTotal + ' 个' : '') + '。官方图标正在后台按包名逐个拉取，下面每 4 秒自动刷新一次。'
     scanSel.value = {}
     await loadApps(); await loadIconStatus()
+    for (let k = 0; k < 8; k++) {
+      await new Promise(r => setTimeout(r, 4000))
+      await loadApps(); await loadIconStatus()
+    }
+    scanMsg.value = '导入完成：新增 ' + addedTotal + ' 个应用' + (skippedTotal ? '，跳过已收录 ' + skippedTotal + ' 个' : '') + '（官方图标后台拉取完成一轮，未拉到的可用「一键补缺」继续补）'
   } catch (e) {
     scanMsg.value = '导入中断（已处理 ' + processed + '/' + list.length + '，新增 ' + addedTotal + '）：' + e.message
     await loadApps(); await loadIconStatus()
@@ -1331,8 +1351,15 @@ watch(tab, v => {
             <div>
               <div class="label mb-2">正在访问的网址</div>
               <div class="space-y-1 max-h-[240px] overflow-auto">
-                <div v-for="s in devDetail.sites" :key="s.name" class="flex justify-between gap-3 text-[12px]">
-                  <span class="truncate">{{ s.name }}</span><span class="text-faint">{{ s.n }}</span>
+                <div v-for="s in devDetail.sites" :key="s.name" class="flex items-center justify-between gap-3 text-[12px]">
+                  <span class="flex items-center gap-1.5 min-w-0">
+                    <span class="relative w-4 h-4 rounded bg-raised flex items-center justify-center text-[9px] text-faint shrink-0 overflow-hidden">
+                      {{ (s.name || '?').slice(0, 1).toUpperCase() }}
+                      <img v-if="s.fav && !favIconErr[s.fav]" :src="s.fav" class="absolute inset-0 w-full h-full object-contain bg-raised" loading="lazy" @error="onSiteFavErr(s.fav)" />
+                    </span>
+                    <span class="truncate">{{ s.name }}</span>
+                  </span>
+                  <span class="text-faint">{{ s.n }}</span>
                 </div>
                 <div v-if="!devDetail.loading && !devDetail.sites.length" class="text-[12px] text-faint">暂无</div>
               </div>
@@ -1536,14 +1563,17 @@ watch(tab, v => {
             图标 {{ iconStatus ? iconStatus.have : '—' }} / {{ iconStatus ? iconStatus.total : apps.length }}
             · 来源：App Store {{ srcStats.itunes }} · 应用宝 {{ srcStats.yyb }} · Play {{ srcStats.play }}
           </span>
-          <button class="btn" :disabled="iconBusy === 'batch'" @click="fetchIcons">{{ iconBusy === 'batch' ? '补齐中…' : '只补缺图标' }}</button>
+          <button class="btn" :disabled="iconBusy === 'batch'" @click="fetchIcons">{{ iconBusy === 'batch' ? '补齐中…' : '试补一批缺失（8 个，游标轮转）' }}</button>
           <button class="btn btn-primary" :disabled="iconBusy === 'fix' || (iconStatus && iconStatus.fixRunning)" @click="startIconFix">
-            {{ (iconStatus && iconStatus.fixRunning) ? ('按包名核对中 ' + iconStatus.fixDone + '/' + iconStatus.fixTotal) : '按包名全量核对图标' }}
+            {{ (iconStatus && iconStatus.fixRunning) ? ('补缺中 ' + iconStatus.fixDone + '/' + iconStatus.fixTotal) : '一键补缺全部缺失图标（不覆盖已有）' }}
           </button>
-          <button class="btn" @click="toggleIconAuto">{{ iconStatus && iconStatus.auto ? '自动补缺失：开' : '自动补缺失：关' }}</button>
+          <button class="btn" @click="toggleIconAuto">{{ iconStatus && iconStatus.auto ? '定时自动补缺：开' : '定时自动补缺：关' }}</button>
+        </div>
+        <div class="text-[11px] text-faint leading-relaxed">
+          未显示图标分两种：①「正在访问」里未归类的网站域名，会自动尝试抓该站官方 favicon（缓存 7 天），抓不到才显示首字圆标；② 少数应用官网已关停或下架（如天涯社区、拉勾部分包名），没有官方源可拉，宁可干净留空也不乱套其它 App 图标。卡片右上角「重拉图」可单独按包名重拉。
         </div>
         <div v-if="iconStatus && iconStatus.fixDone > 0" class="text-[12px] text-faint">
-          最近核对进度 {{ iconStatus.fixDone }}/{{ iconStatus.fixTotal }}：更新 {{ iconStatus.fixChanged }} 个{{ iconStatus.fixFail ? ' · 失败保留原图 ' + iconStatus.fixFail + ' 个' : '' }}
+          补缺进度 {{ iconStatus.fixDone }}/{{ iconStatus.fixTotal }}：新补到 {{ iconStatus.fixChanged }} 个{{ iconStatus.fixFail ? ' · 暂无官方源保留首字圆标 ' + iconStatus.fixFail + ' 个' : '' }}
           <span v-if="iconStatus.fixRunning">（后台运行中，已自动更新列表）</span>
         </div>
         <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-line">
@@ -1568,7 +1598,7 @@ watch(tab, v => {
             <select v-model="scanMode" class="input w-[240px]">
               <template v-if="scanSrc === 'yyb'">
                 <option value="hot">热门全量（榜单+分类+热词，约 2000 个）</option>
-                <option value="top">热门精选（核心榜单，约 600 个）</option>
+                <option value="top">热门精选（核心榜单，约 320 个）</option>
                 <option value="kw">关键词搜索（多个词用空格分隔）</option>
               </template>
               <template v-else>
@@ -1582,9 +1612,9 @@ watch(tab, v => {
               <option :value="500">上限 500 条</option>
               <option :value="1000">上限 1000 条</option>
               <option :value="2000">上限 2000 条</option>
-              <option :value="5000">尽量全部（≤5000）</option>
+              <option :value="5000">全部（约 2100 个，上限 5000）</option>
             </select>
-            <button class="btn btn-primary" :disabled="scanBusy" @click="scanSearch">{{ scanBusy ? '搜索中…（全量约 15~25 秒）' : '搜索' }}</button>
+            <button class="btn btn-primary" :disabled="scanBusy" @click="scanSearch">{{ scanBusy ? '搜索中…（全量约 15 秒）' : '搜索' }}</button>
           </div>
           <div v-if="scanMsg" class="text-[12px] text-signal">{{ scanMsg }}</div>
 
@@ -1630,7 +1660,7 @@ watch(tab, v => {
               </div>
             </div>
           </div>
-          <div v-else-if="!scanBusy" class="text-[12px] text-faint">选择来源和模式后点「搜索」。默认「热门全量」并发抓取应用宝各排行榜、20 个应用分类、游戏分类及 46 个热门领域词，可搜出约 2000 个应用。</div>
+          <div v-else-if="!scanBusy" class="text-[12px] text-faint">选择来源和模式后点「搜索」。默认「热门全量」并发抓取应用宝各排行榜、20 个应用分类、游戏分类及 46 个热门领域词，可搜出约 2100 个去重手机应用（已收录的自动隐藏）。</div>
         </div>
       </div>
 

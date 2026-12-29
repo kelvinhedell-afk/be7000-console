@@ -287,12 +287,16 @@ local PLAY_MAP = {
   WEATHER = '工具', ART_AND_DESIGN = '工具', PHOTOGRAPHY = '工具', LIBRARIES_DEMO = '工具'
 }
 
-local function mapplay(code, label, pkg)
+local function mapplay(code, label, pkg, name)
   local lp = string.lower(pkg or '')
   if lp ~= '' and KNOWN_PKG[lp] then return KNOWN_PKG[lp] end
   code = code or ''
+  -- 名称里带强游戏词时优先判游戏（关键词搜索页 code 为空）
+  if code == '' and name then
+    if mapcat('', '', '', name, pkg) == '游戏' then return '游戏' end
+  end
   if PLAY_MAP[code] and PLAY_MAP[code] ~= '工具' then return PLAY_MAP[code] end
-  local m = mapcat('', label or '', '', label or '', pkg)
+  local m = mapcat('', label or '', '', name or label or '', pkg)
   if m ~= '' then return m end
   return PLAY_MAP[code] or '工具'
 end
@@ -418,7 +422,7 @@ local function imgcheck(path, minbytes)
       local bh = { string.byte(h, 21, 24) }
       local w = ((bw[1] * 256 + bw[2]) * 256 + bw[3]) * 256 + bw[4]
       local hh = ((bh[1] * 256 + bh[2]) * 256 + bh[3]) * 256 + bh[4]
-      if w < 28 or hh < 28 then os.exit(1) end
+      if w < 16 or hh < 16 then os.exit(1) end
     end
     print('png'); os.exit(0)
   end
@@ -453,7 +457,21 @@ elseif cmd == 'mapcat-batch' then
     print(c)
   end
 elseif cmd == 'mapplay' then
-  print(mapplay(arg[2] or '', arg[3] or '', arg[4] or ''))
+  print(mapplay(arg[2] or '', arg[3] or '', arg[4] or '', arg[5] or ''))
+elseif cmd == 'mapplay-batch' then
+  -- 每行输入：code \t label \t name \t pkg（code 为 Play 分类代码如 TOOLS / GAME_ACTION，搜索页为空）
+  for line in io.lines() do
+    local f = {}
+    local pos = 1
+    for i = 1, 4 do
+      local j = string.find(line, '\t', pos, true)
+      if j then f[i] = string.sub(line, pos, j - 1); pos = j + 1
+      else f[i] = string.sub(line, pos); pos = string.len(line) + 1 end
+    end
+    local c = mapplay(f[1] or '', f[2] or '', f[4] or '', f[3] or '')
+    if c == '' then c = '工具' end
+    print(c)
+  end
 elseif cmd == 'parse-itunes' then
   parse_itunes(arg[2], arg[3], arg[4] or '')
 elseif cmd == 'itunes-lookup-url' then

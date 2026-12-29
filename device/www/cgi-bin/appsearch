@@ -167,15 +167,22 @@ if [ "$action" = "import" ]; then
     }
     FILENAME == ap || FILENAME == cu {
       split($0, b, "|")
-      if (b[1] != "") { hid[b[1]] = 1; if (b[3] != "") hp[tolower(b[3])] = 1 }
+      if (b[1] != "") { hid[b[1]] = 1; if (b[3] != "") { hp[tolower(b[3])] = 1; id2pkg[b[1]] = tolower(b[3]) } }
       if (b[2] != "") hn[norm(b[2])] = 1
       next
     }
     FILENAME == "/data/monitor/app_domains.tsv" {
       split($0, b, "|")
-      if (b[1] != "" && b[2] == "suffix") {
-        d = tolower(b[3]); sub(/^\*\./, "", d)
-        if (d != "" && !sd[b[1] SUBSEP d]++) { doms[b[1]] = (doms[b[1]] == "" ? "" : doms[b[1]] ",") d }
+      if (b[1] != "" && (b[2] == "suffix" || b[2] == "exact")) {
+        d = tolower(b[3]); sub(/^\*\./, "", d); gsub(/^\.+|\.+$/, "", d)
+        if (d ~ /^[a-z0-9][a-z0-9.-]*\.[a-z]+$/ && length(d) <= 60) {
+          keys[1] = b[1]; nk = 1
+          if (b[1] in id2pkg) { nk = 2; keys[2] = id2pkg[b[1]] }
+          for (ki = 1; ki <= nk; ki++) {
+            kk = keys[ki]
+            if (!sd[kk SUBSEP d]++) doms[kk] = (doms[kk] == "" ? "" : doms[kk] ",") d
+          }
+        }
       }
       next
     }
@@ -222,65 +229,81 @@ if [ "$action" = "import" ]; then
   rmdir "$LOCK" 2>/dev/null
   sh /data/monitor/domain_rules_sync.sh >/dev/null 2>&1
 
-  # 先并行下载商店直给图标 URL（快、准、无需详情页二次搜索），失败的少数再交给 ifetch.sh 精确兜底
+  # 图标不在 CGI 里同步下载（几百个应用同步 curl 会卡到网关超时）：写入队列并拉起单个后台工人，HTTP 立即返回
   if [ -s "$D/rows.tsv" ]; then
-    awk -F'\t' '{ n = split($1, a, "|"); print a[1] "\t" $2 }' "$D/rows.tsv" > "$D/idurl.tsv"
-    pcount=0
-    while IFS="$(printf '\t')" read -r cid url; do
-      [ -z "$cid" ] && continue
+    QF=/tmp/appimp_queue.tsv
+    qi=0
+    while ! mkdir /tmp/.appimp_q.lock 2>/dev/null; do qi=$((qi+1)); [ $qi -gt 5 ] && break; sleep 1; done
+    awk -F'\t' '{ n = split($1, a, "|"); print a[1] "\t" $2 }' "$D/rows.tsv" >> "$QF"
+    rmdir /tmp/.appimp_q.lock 2>/dev/null
+
+    if mkdir /tmp/.appimp_worker.lock 2>/dev/null; then
       (
-        if [ -n "$url" ]; then
-          case "$url" in
-            http://*|https://*)
-              case "$url" in *myapp.com*|*qpic.cn*) PX="" ;; *) PX="-x http://127.0.0.1:7890" ;; esac
-              u128=$(printf '%s' "$url" | sed 's#/[0-9]\{1,4\}$#/128#')
-              dl_ok=0
-              for uu in "$u128" "$url"; do
-                curl $PX -sL -m 12 -A "Mozilla/5.0" -o "$D/img_$cid.png" "$uu" </dev/null 2>/dev/null
-                if ! is_ph_file "$D/img_$cid.png" && lua /data/monitor/libmeta.lua imgcheck "$D/img_$cid.png" 800 >/dev/null 2>&1; then
-                  dl_ok=1; break
-                fi
-              done
-              if [ "$dl_ok" = "1" ]; then
-                mv -f "$D/img_$cid.png" "$ICONS/$cid.png"
-                isrc="yyb"
-                case "$url" in *play-lh*) isrc="play" ;; esac
-                printf '%s|%s\n' "$cid" "$isrc" > "$D/url/$cid.src"
-              fi
-              rm -f "$D/img_$cid.png"
-              ;;
-          esac
-        fi
-      ) &
-      pcount=$((pcount + 1))
-      [ $((pcount % 6)) -eq 0 ] && wait
-    done < "$D/idurl.tsv"
-    wait
-
-    # 没拿到商店直给图标的，调用精确包名 ifetch.sh（此时该行已在 CUSTOM 中，可查得到包名与名称）
-    fcount=0
-    while IFS="$(printf '\t')" read -r cid url; do
-      [ -z "$cid" ] && continue
-      if [ ! -f "$D/url/$cid.src" ]; then
-        (
-          /data/monitor/ifetch.sh "$cid" force >/dev/null 2>&1
-        ) &
-        fcount=$((fcount + 1))
-        [ $((fcount % 6)) -eq 0 ] && wait
-      fi
-    done < "$D/idurl.tsv"
-    wait
-
-    # 合并 icons_src.tsv（原子替换）
-    ls "$D/url"/*.src >/dev/null 2>&1 && cat "$D/url"/*.src > "$D/new_src.tsv" || : > "$D/new_src.tsv"
-    cat "$LSRC" "$D/new_src.tsv" > "$D/src_all.tsv"
-    awk -F'|' '$1!="" && $2!="" { if (!($1 in v)) ord[++n]=$1; v[$1]=$2 } END { for (i=1;i<=n;i++) print ord[i] "|" v[ord[i]] }' "$D/src_all.tsv" > "$D/src_final.tsv" && cat "$D/src_final.tsv" > "$LSRC"
+        ICONS=/data/monitor/www/icons
+        LSRC=/data/monitor/icons_src.tsv
+        PH_MD5_LIST="b8a0bf372c762e966cc99ede8682bc71 95ac6da14da2b32a759491d0197c8181 1b265873a6a11a032d79de1ae1ff08ff 2e20b3ff01cb18afc204b0d684b3d424 a981eac16aa5313d252c39c641526845"
+        is_bad() {
+          [ -s "$1" ] || return 0
+          [ "$(wc -c < "$1")" = "4286" ] && return 0
+          m=$(md5sum "$1" 2>/dev/null | cut -d' ' -f1)
+          for b in $PH_MD5_LIST; do [ "$m" = "$b" ] && return 0; done
+          return 1
+        }
+        while true; do
+          line=""
+          qi=0
+          while ! mkdir /tmp/.appimp_q.lock 2>/dev/null; do qi=$((qi+1)); [ $qi -gt 5 ] && break; sleep 1; done
+          if [ -s "$QF" ]; then
+            line=$(head -n 1 "$QF" 2>/dev/null)
+            tail -n +2 "$QF" > "$QF.t" 2>/dev/null && mv -f "$QF.t" "$QF"
+          fi
+          rmdir /tmp/.appimp_q.lock 2>/dev/null
+          [ -z "$line" ] && break
+          cid=$(printf '%s' "$line" | cut -f1)
+          url=$(printf '%s' "$line" | cut -f2-)
+          case "$cid" in user_*) ;; *) continue ;; esac
+          case "$cid" in *[!A-Za-z0-9._-]*) continue ;; esac
+          # 已有非空 PNG（例如中途人工选过）就不覆盖
+          if [ -s "$ICONS/$cid.png" ]; then continue; fi
+          got=0
+          if [ -n "$url" ]; then
+            case "$url" in
+              http://*|https://*)
+                case "$url" in *myapp.com*|*qpic.cn*) PX="" ;; *) PX="-x http://127.0.0.1:7890" ;; esac
+                for uu in "$url"; do
+                  t="/tmp/aimp_$cid.png"
+                  rm -f "$t"
+                  curl $PX -sL -m 8 -A "Mozilla/5.0" -o "$t" "$uu" </dev/null 2>/dev/null
+                  if ! is_bad "$t" && lua /data/monitor/libmeta.lua imgcheck "$t" 40 >/dev/null 2>&1; then
+                    if [ ! -s "$ICONS/$cid.png" ] && mv -f "$t" "$ICONS/$cid.png" 2>/dev/null; then
+                      chmod 644 "$ICONS/$cid.png"
+                      isrc="yyb"; case "$url" in *play-lh*) isrc="play" ;; esac
+                      printf '%s|%s\n' "$cid" "$isrc" >> "$LSRC"
+                      got=1
+                    fi
+                    break
+                  fi
+                  rm -f "$t"
+                done
+                ;;
+            esac
+          fi
+          if [ "$got" -eq 0 ]; then
+            timeout -t 25 /data/monitor/ifetch.sh "$cid" force >/dev/null 2>&1 || true
+          fi
+          seq=$(cat /data/monitor/.icons_seq 2>/dev/null || echo 0)
+          case "$seq" in ''|*[!0-9]*) seq=0 ;; esac
+          echo $((seq + 1)) > /data/monitor/.icons_seq.t && mv -f /data/monitor/.icons_seq.t /data/monitor/.icons_seq
+        done
+        rmdir /tmp/.appimp_worker.lock 2>/dev/null
+      ) </dev/null >/tmp/appimp_bg.log 2>&1 &
+    fi
   fi
 
   n=$(awk -F'|' 'END{print NR}' "$APPS")
   m=$(awk -F'|' 'END{print NR}' "$CUSTOM")
-  have=$(awk -F'|' '$1!="" && !s[$1]++' "$LSRC" | wc -l | tr -d ' ')
-  printf '{"ok":true,"total":%s,"custom":%s,"have":%s,"added":%s,"skipped":%s}' "$n" "$m" "${have:-0}" "$added" "$skipped"
+  have=$(ls "$ICONS"/*.png 2>/dev/null | wc -l | tr -d ' ')
+  printf '{"ok":true,"total":%s,"custom":%s,"have":%s,"added":%s,"skipped":%s,"queued":%s}' "$n" "$m" "${have:-0}" "$added" "$skipped" "$added"
   exit 0
 fi
 

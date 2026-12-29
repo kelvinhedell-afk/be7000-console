@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { enqueue } from '../queue'
-import { buildAppIndex, appOfHost, appOfVisitRow, isBackground, etld, fmtBytes, loadAppCache, saveAppCache } from '../apps'
+import { buildAppIndex, appOfHost, appOfVisitRow, isBackground, etld, favUrl, fmtBytes, loadAppCache, saveAppCache } from '../apps'
 import { cgiJson } from '../cgi'
 
 const HOST = location.hostname
@@ -11,6 +11,21 @@ function iconUrlOf(a) {
   const iid = (a && a.iconId) || (a && a.icon)
   if (!iid || iid === true) return ''
   return ICON + iid + '.png?v=' + ((a && a.iv) || '')
+}
+// 正在访问图标解析：优先应用商店官方图标；没有应用图标且允许网站 favicon 时取该域名本站 favicon；再失败就干净首字圆标
+function visitImgSrc(a) {
+  if (!a) return ''
+  const u = iconUrlOf(a)
+  if (u && !iconErr.value[u]) return u
+  const f = a.favUrl || ''
+  if (f && !iconErr.value[f]) return f
+  return ''
+}
+function onVisitImgErr(a) {
+  if (!a) return
+  const u = iconUrlOf(a)
+  const cur = iconUrlOf(a) && !iconErr.value[iconUrlOf(a)] ? u : (a.favUrl || '')
+  if (cur) iconErr.value[cur] = true
 }
 
 const sys = ref(null)
@@ -295,7 +310,8 @@ const visitAgg = computed(() => {
     let e = agg.get(key)
     if (!e) {
       const iconId = a ? (a.icon || '') : ''
-      e = { key, app: a, name: a ? a.name : host, cat: a ? (a.cat || '其他') : '未归类域名', icon: !!iconId, iconId, iv: a ? (a.iv || '') : '', bytes: 0, devs: {}, hosts: {}, last: 0 }
+      const canFav = !iconId && (a ? ((a.id || '').indexOf('site_') === 0 || (a.cat === '常用网站' && !(a.pkg || ''))) : true)
+      e = { key, app: a, name: a ? a.name : host, cat: a ? (a.cat || '其他') : '未归类域名', icon: !!iconId, iconId, iv: a ? (a.iv || '') : '', favUrl: canFav ? favUrl(host) : '', bytes: 0, devs: {}, hosts: {}, last: 0 }
       agg.set(key, e)
     }
     e.bytes += bytes
@@ -605,7 +621,7 @@ onUnmounted(() => {
             :title="a.quic ? 'QUIC 加密流量（UDP/443，由连接表统计，无域名）' : (Object.keys(a.hosts || {}).join('、') + (a.devList && a.devList.length ? '\n访问设备：' + a.devList.join('、') : ''))">
             <div class="relative w-6 h-6 rounded bg-surface grid place-items-center text-[10px] text-faint border border-line shrink-0">
               {{ a.quic ? '🔒' : (a.name || '?').slice(0, 1) }}
-              <img v-if="a.icon && iconUrlOf(a) && !iconErr[iconUrlOf(a)]" :src="iconUrlOf(a)" class="absolute inset-0 w-full h-full rounded object-contain bg-surface" @error="iconErr[iconUrlOf(a)] = true" />
+              <img v-if="visitImgSrc(a)" :src="visitImgSrc(a)" class="absolute inset-0 w-full h-full rounded object-contain bg-surface" @error="onVisitImgErr(a)" />
             </div>
             <span class="text-[12px]">{{ a.name }}</span>
             <span v-if="!a.app && !a.quic" class="text-[9px] text-faint border border-line rounded px-1">未归类</span>

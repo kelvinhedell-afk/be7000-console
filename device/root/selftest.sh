@@ -1,7 +1,7 @@
 #!/bin/sh
 # BE7000 Console 每日自检：探测每个模块的后端接口与后台数据，输出 JSONL 日志
 # 由 cron 每日调用；也可由 /cgi-bin/selftest?action=run 触发
-ST=@USB@/selftest
+ST=/mnt/usb-179149d7/selftest
 FALLBACK=/data/monitor/selftest
 DATA=/data/monitor
 BASE=http://127.0.0.1:9002
@@ -105,7 +105,7 @@ else emit infra disk P1 1 0 "${use}%"; fi
 
 [ -w "$ST" ] && emit infra logdir P1 1 0 "$ST" || emit infra logdir P1 0 0 "日志目录不可写"
 
-D=@USB@/mi_docker/docker-binaries/docker
+D=/mnt/usb-179149d7/mi_docker/docker-binaries/docker
 if [ -x "$D" ] && "$D" ps >/dev/null 2>&1; then
   emit infra docker P0 1 0 "daemon ok"
   for c in adguardhome simple-docker; do
@@ -124,8 +124,8 @@ m=$(age_min "$DATA/devnames.json")
 [ "$m" -le 1440 ] && emit data devnames P2 1 0 "${m}min" || emit data devnames P2 0 0 "${m}min 未更新"
 
 # 图标库（USB 软链）
-if [ -d @USB@/devicons-lib ] && [ -f @USB@/devicons-lib/manifest.tsv ]; then
-  lic=$(ls @USB@/devicons-lib/*.png 2>/dev/null | wc -l)
+if [ -d /mnt/usb-179149d7/devicons-lib ] && [ -f /mnt/usb-179149d7/devicons-lib/manifest.tsv ]; then
+  lic=$(ls /mnt/usb-179149d7/devicons-lib/*.png 2>/dev/null | wc -l)
   emit data iconlib P3 1 0 "${lic} 个图标"
 else
   emit data iconlib P3 0 0 "图标库缺失（USB 未挂载？）"
@@ -139,7 +139,7 @@ if [ -f /data/monitor/remarks.tsv ]; then
 fi
 
 # 米家图标库元数据
-MIC=@USB@/devicons-lib/miot_icons.tsv
+MIC=/mnt/usb-179149d7/devicons-lib/miot_icons.tsv
 if [ -f "$MIC" ]; then
   micn=$(wc -l < "$MIC")
   emit data mioticons P3 1 0 "${micn} 个产品图标"
@@ -240,7 +240,7 @@ fi
 probe 设置 systeminfo   P1 "$API/api/system/info" 'HostName'
 
 # ================= 备份健康（工具页「备份」模块） =================
-BKD=@USB@/backups
+BKD=/mnt/usb-179149d7/backups
 blast=$(ls -1d "$BKD"/set-* 2>/dev/null | sort -r | head -1)
 if [ -n "$blast" ]; then
   bh=$(( ( $(date +%s) - $(date -r "$blast" +%s 2>/dev/null || echo 0) ) / 3600 ))

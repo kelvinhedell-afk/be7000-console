@@ -134,7 +134,7 @@ local function hasIconFile(id)
   if not f then return false end
   local sz = f:seek('end', 0) or 0
   f:close()
-  return sz > 200
+  return sz > 40
 end
 
 local function buildEntry(m, domainsMap, rulesArr)

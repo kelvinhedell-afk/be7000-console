@@ -252,10 +252,11 @@ say "[3/7] 生成配置 ..."
 
 # 3a. 图标软链
 if [ "$DRY" = 0 ]; then
-	mkdir -p "$PANEL/icons" "$PANEL/zash" "$PANEL/devicons-lib"
+	mkdir -p "$PANEL/icons" "$PANEL/zash" "$PANEL/devicons-lib" "$PANEL/fav"
 	ln -sfn "$PANEL/icons"        "$MONITOR/www/icons"
 	ln -sfn "$PANEL/zash"         "$MONITOR/www/zash"
 	ln -sfn "$PANEL/devicons-lib" "$MONITOR/www/icons-lib"
+	ln -sfn "$PANEL/fav"          "$MONITOR/www/fav"
 	if [ -z "$(ls -A "$PANEL/icons" 2>/dev/null)" ]; then
 		warn "图标库为空：$PANEL/icons —— 面板图标会 404，可从备份的 panel/icons 恢复"
 	fi

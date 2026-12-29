@@ -14,7 +14,7 @@ APPS=/data/monitor/apps.tsv
 CUSTOM=/data/monitor/custom-apps.tsv
 LOCKDIR=/tmp/.policy-sh.lock
 FPFILE=/tmp/.pol-fp
-LAN_PREFIX="@LAN@"
+LAN_PREFIX="192.168.31"
 case "$LAN_PREFIX" in *@*) LAN_PREFIX="192.168.31" ;; esac
 LAN_NET="${LAN_PREFIX}.0/24"
 
@@ -145,15 +145,28 @@ expand_users() {
   done
 }
 
-# 用统一的 libmatch 规则集展开所选应用的域名与 IP 段（不再拿包名倒拼域名，避免 tencent.mm -> mm.tencent.com 这类错配）
-collect_all() {
-  lua /data/monitor/policy_domains.lua "$1" "$2" 2>/dev/null || printf '%s\n' "$2" | tr ',' '\n'
+collect_domains() {
+  apps=$1; sites=$2
+  for a in $(printf '%s' "$apps" | tr ',' ' '); do
+    [ -z "$a" ] && continue
+    line=$(awk -F'|' -v id="$a" '$1 == id { print $5 "|" $3; exit }' "$APPS" 2>/dev/null)
+    [ -z "$line" ] && line=$(awk -F'|' -v id="$a" '$1 == id { print $5 "|" $3; exit }' "$CUSTOM" 2>/dev/null)
+    dom=${line%%|*}
+    pkg=${line#*|}
+    printf '%s\n' "$dom" | tr ',' '\n'
+    if [ -z "$dom" ] && [ -n "$pkg" ]; then
+      case "$pkg" in
+        *.*.*.*) ;;  # 超过 3 段的包名不猜域名，避免误伤大厂主域
+        *.*.*) printf '%s\n' "$pkg" | awk -F. '{ printf "%s.%s.%s\n", tolower($3), tolower($2), tolower($1) }' ;;
+      esac
+    fi
+  done
+  printf '%s\n' "$sites" | tr ',' '\n'
 }
 
 ALLOW_DNS=""
 DROP_DNS=""
 POL_NET=""
-POL_IP=""
 WL_DNS_DROP=""
 WL_NET=""
 
@@ -175,9 +188,8 @@ while IFS='|' read -r id name users apps sites windows days action; do
     continue
   fi
 
-  all=$(collect_all "$apps" "$sites")
-  hexes=$(printf '%s\n' "$all" | sed '/^IP4:/d' | hexify | head -n 300)
-  ips=$(printf '%s\n' "$all" | sed -n 's/^IP4:\([0-9.]*\/[0-9]*\)$/\1/p' | awk '!seen[$0]++' | head -n 120)
+  hexes=$(collect_domains "$apps" "$sites" | hexify | head -n 120)
+  [ -z "$hexes" ] && continue
 
   for u in $ulist; do
     for h in $hexes; do
@@ -194,11 +206,6 @@ while IFS='|' read -r id name users apps sites windows days action; do
 "
       WL_NET="${WL_NET}${u}
 "
-    else
-      for ip in $ips; do
-        POL_IP="${POL_IP}${u} ${ip}
-"
-      done
     fi
   done
 done < "$POL"
@@ -209,7 +216,6 @@ RF="$TMPDIR_D/rules"
   # 必须用 :CHAIN 声明（不存在才建），不能用 -N（链已存在时 iptables-restore 整批报错回滚！）
   printf -- ':XQPOL - [0:0]\n:XQPDNS - [0:0]\n-F XQPOL\n-F XQPDNS\n'
   printf '%s' "$POL_NET" | sed '/^$/d' | awk '{print "-A XQPOL -s " $1 " -j DROP"}'
-  printf '%s' "$POL_IP" | sed '/^$/d' | awk '!seen[$1" "$2]++ {print "-A XQPOL -s " $1 " -d " $2 " -j DROP"}'
   printf '%s' "$WL_NET" | sed '/^$/d' | awk -v lan="$LAN_NET" '{print "-A XQPOL -s " $1 " ! -d " lan " -j DROP"}'
   printf '%s' "$ALLOW_DNS" | sed '/^$/d' | awk '{print "-A XQPDNS -s " $1 " -p udp -m multiport --dports 53,5353 -m string --hex-string |" $2 "| --algo bm -j ACCEPT"; print "-A XQPDNS -s " $1 " -p tcp -m multiport --dports 53,5353 -m string --hex-string |" $2 "| --algo bm -j ACCEPT"}'
   printf '%s' "$DROP_DNS" | sed '/^$/d' | awk '{print "-A XQPDNS -s " $1 " -p udp -m multiport --dports 53,5353 -m string --hex-string |" $2 "| --algo bm -j DROP"; print "-A XQPDNS -s " $1 " -p tcp -m multiport --dports 53,5353 -m string --hex-string |" $2 "| --algo bm -j DROP"}'

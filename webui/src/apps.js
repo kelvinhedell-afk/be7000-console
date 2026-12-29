@@ -60,6 +60,15 @@ export function etld(host) {
   return l2
 }
 
+// 网站 favicon URL（走后端 /cgi-bin/fav 按 etld 抓取+缓存）：只给未归类域名或 site_ 网站卡做兜底，绝不给 App 卡乱配官网 favicon
+export function favUrl(host) {
+  const h = String(host || '').toLowerCase().replace(/\.$/, '')
+  if (!h || h.indexOf('.') < 0 || h.indexOf(':') >= 0 || /[^a-z0-9.-]/.test(h)) return ''
+  if (/^[0-9.]+$/.test(h)) return '' // 纯 IP 不抓 favicon
+  const hname = (typeof location !== 'undefined' && location.hostname) ? location.hostname : '192.168.31.1'
+  return 'http://' + hname + ':9002/cgi-bin/fav?d=' + encodeURIComponent(h)
+}
+
 function cleanDom(d) {
   return String(d || '').toLowerCase().trim().replace(/^\*\./, '').replace(/^\.\+/, '').replace(/\.$/, '')
 }

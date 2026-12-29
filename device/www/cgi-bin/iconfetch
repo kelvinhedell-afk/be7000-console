@@ -31,32 +31,28 @@ if [ $ok -ne 1 ]; then printf 'Status: 401 Unauthorized\r\n\r\n'; printf '{"ok":
 printf '\r\n'
 
 MON=/data/monitor
-APPS=$MON/apps.tsv
-CUSTOM=$MON/custom-apps.tsv
-touch "$CUSTOM" 2>/dev/null
 ICONS=$MON/www/icons
 FLAG=$MON/icon_auto
-# 注意：绝不要在这里 touch $FLAG（否则任何 status 轮询都会把用户关掉的开关重新打开）
 
 action=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^action=//p' | head -1)
 id=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^id=//p' | head -1)
 force=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^force=//p' | head -1)
-bg=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^bg=//p' | head -1)
 limit=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^limit=//p' | head -1)
 on=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^on=//p' | head -1)
+sync=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^sync=//p' | head -1)
 case "$limit" in ''|*[!0-9]*) limit=8 ;; esac
 [ "$limit" -gt 25 ] && limit=25
 
-# 精确统计「当前特征库引用到的图标」：total = 去重 id 数，have = 其中有有效图标文件的 id 数
-stats=$(awk -F'|' -v dir="$ICONS" '
-  $1 != "" && !seen[$1]++ { c++ }
-  END { print c + 0 }
-' "$APPS" "$CUSTOM")
-total=$stats
-have=0
-for aid in $(awk -F'|' '$1!="" && !seen[$1]++{print $1}' "$APPS" "$CUSTOM"); do
-  [ -s "$ICONS/$aid.png" ] && have=$((have + 1))
-done
+# 统计全部卡片（apps + custom + @app 服务卡 svc_* 全部算进去）
+count_stats() {
+  total=0; have=0
+  for aid in $(sh "$MON/icon_ids.sh"); do
+    total=$((total + 1))
+    sz=$(wc -c < "$ICONS/$aid.png" 2>/dev/null || echo 0)
+    [ "$sz" -gt 40 ] && have=$((have + 1))
+  done
+}
+count_stats
 
 progress='{"running":false,"done":0,"total":0,"changed":0,"same":0,"fail":0}'
 [ -f "$MON/iconfix/progress.json" ] && progress=$(head -1 "$MON/iconfix/progress.json")
@@ -85,9 +81,9 @@ fi
 if [ "$action" = "one" ]; then
   case "$id" in ""|*[!A-Za-z0-9_.-]*) printf '{"ok":false,"msg":"bad id"}'; exit 0 ;; esac
   if [ "$force" = "1" ]; then
-    res=$("$MON/ifetch.sh" "$id" force 2>/dev/null)
+    res=$(timeout -t 35 "$MON/ifetch.sh" "$id" force 2>/dev/null)
   else
-    res=$("$MON/ifetch.sh" "$id" 2>/dev/null)
+    res=$(timeout -t 25 "$MON/ifetch.sh" "$id" 2>/dev/null)
   fi
   rc=$?
   okf=false; [ "$rc" -eq 0 ] && okf=true
@@ -96,37 +92,57 @@ if [ "$action" = "one" ]; then
   exit 0
 fi
 
-# action=fix：默认后台全量核对（bg=1 或未指定），如需单次小批同步跑传 sync=1
-sync=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^sync=//p' | head -1)
 if [ "$action" = "fix" ]; then
   if [ "$sync" = "1" ]; then
-    "$MON/iconfix.sh" --batch "$limit"
+    if [ "$force" = "1" ]; then "$MON/iconfix.sh" --batch "$limit"; else "$MON/iconfix.sh" --batch "$limit" --missing; fi
     exit 0
   fi
   if [ -d /tmp/.iconfix_all.lock ] || ps w | grep -q '[i]confi[x].sh'; then
     printf '{"ok":true,"started":false,"msg":"already running"}'
   else
-    # 用户点「全量核对」就是要把当前库里所有图标重核一遍，先 --restart 清游标再 --all
-    ( "$MON/iconfix.sh" --restart >/dev/null 2>&1; "$MON/iconfix.sh" --all >/dev/null 2>&1 & )
-    printf '{"ok":true,"started":true}'
+    if [ "$force" = "1" ]; then
+      # force=1 才是全量按包名重核；默认只补缺
+      ( "$MON/iconfix.sh" --restart >/dev/null 2>&1; "$MON/iconfix.sh" --all >/dev/null 2>&1 & )
+      printf '{"ok":true,"started":true,"mode":"all"}'
+    else
+      ( "$MON/iconfix.sh" --restart --missing >/dev/null 2>&1; "$MON/iconfix.sh" --all --missing >/dev/null 2>&1 & )
+      printf '{"ok":true,"started":true,"mode":"missing"}'
+    fi
   fi
   exit 0
 fi
 
-# 默认 batch：只为缺图标的条目补图标（绝不 force 覆盖好图标）
-updated=0; failed=0; n=0
-for aid in $(awk -F'|' '$1!="" && !seen[$1]++{print $1}' "$APPS" "$CUSTOM"); do
-  [ -s "$ICONS/$aid.png" ] && continue
-  if "$MON/ifetch.sh" "$aid" >/dev/null 2>&1; then updated=$((updated + 1)); else failed=$((failed + 1)); fi
-  n=$((n + 1))
-  [ "$n" -ge "$limit" ] && break
-done
-remaining=0
-for aid in $(awk -F'|' '$1!="" && !seen[$1]++{print $1}' "$APPS" "$CUSTOM"); do
-  [ -s "$ICONS/$aid.png" ] || remaining=$((remaining + 1))
-done
-have=0
-for aid in $(awk -F'|' '$1!="" && !seen[$1]++{print $1}' "$APPS" "$CUSTOM"); do
-  [ -s "$ICONS/$aid.png" ] && have=$((have + 1))
-done
+# 默认 batch：带游标轮转补缺，避免前几个抓不到的反复卡住后面没机会补的条目
+OFF_F=/tmp/.icon_batch_off
+off=$(cat "$OFF_F" 2>/dev/null || echo 0)
+case "$off" in ''|*[!0-9]*) off=0 ;; esac
+IDF=/tmp/.icon_missing_ids.$$
+sh "$MON/icon_ids.sh" > "$IDF.all.$$"
+while read -r aid; do
+  [ -z "$aid" ] && continue
+  sz=$(wc -c < "$ICONS/$aid.png" 2>/dev/null || echo 0)
+  [ "$sz" -gt 40 ] || echo "$aid"
+done < "$IDF.all.$$" > "$IDF"
+rm -f "$IDF.all.$$"
+miss_total=$(wc -l < "$IDF" 2>/dev/null || echo 0)
+[ "$miss_total" -gt 0 ] && [ "$off" -ge "$miss_total" ] && off=0
+if [ "$miss_total" -gt 0 ]; then
+  # 取 off 开始的 limit 个（不够则回绕）
+  IDS=$(awk -v s="$off" -v l="$limit" 'NR > s { print; c++; if (c >= l) exit }' "$IDF")
+  got=$(printf '%s\n' "$IDS" | grep -c . 2>/dev/null || echo 0)
+  if [ "$got" -lt "$limit" ]; then
+    IDS="$IDS
+$(awk -v l="$limit" -v g="$got" 'NR <= (l - g) { print }' "$IDF")"
+  fi
+  updated=0; failed=0
+  for aid in $IDS; do
+    [ -z "$aid" ] && continue
+    if timeout -t 25 "$MON/ifetch.sh" "$aid" >/dev/null 2>&1; then updated=$((updated + 1)); else failed=$((failed + 1)); fi
+  done
+  off=$(( (off + limit) % miss_total ))
+  echo "$off" > "$OFF_F"
+fi
+rm -f "$IDF"
+count_stats
+remaining=$((total - have)); [ "$remaining" -lt 0 ] && remaining=0
 printf '{"ok":true,"updated":%s,"failed":%s,"remaining":%s,"have":%s,"total":%s}' "$updated" "$failed" "$remaining" "$have" "$total"

@@ -1,0 +1,178 @@
+#!/bin/sh
+# fav CGI — 给「未归类域名/网站」提供本站官方 favicon（不写死其它应用图标，抓不到就 404 让前端画干净首字圆标）
+# 用法: /cgi-bin/fav?d=<域名>   结果缓存在 U 盘 panel/fav/<etld>.bin，有效期 7 天；失败负缓存 30 分钟（内存 /tmp/fav_neg）
+printf 'Access-Control-Allow-Origin: *\r\n'
+
+d=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^d=//p' | head -1 | awk '{ gsub(/%[0-9a-fA-F][0-9a-fA-F]/, ""); gsub(/\+/, " "); printf "%s", tolower($0) }')
+d=$(printf '%s' "$d" | sed 's/^\*\.//; s/^www\.//; s/\.$//')
+
+notfound() {
+  printf 'Status: 404 Not Found\r\nContent-Type: application/json\r\nCache-Control: max-age=60\r\n\r\n{"ok":false}\n'
+  exit 0
+}
+
+# 严格域名校验：只允许合法 DNS 字符，拒绝 IP 字面量/内网后缀/单段主机名，防 SSRF
+case "$d" in
+  ""|*[!a-z0-9.-]*|.*|*.|*..*) notfound ;;
+esac
+case "$d" in
+  localhost*|*.local|*.lan|*.internal|*.home|*.arpa|*.invalid) notfound ;;
+esac
+case "$d" in *.*) ;; *) notfound ;; esac
+# 纯数字与点 = IP 地址，不抓 favicon
+case "$d" in *[!0-9.]*) ;; *) notfound ;; esac
+
+MON=/data/monitor
+LUA="$MON/libmeta.lua"
+
+# 取可注册主域名 etld（含常见二级公共后缀表），再二次校验非私网
+# 注意：本机 OpenWrt Lua 5.1 执行 `lua -e code arg` 会把 arg 当脚本文件打开且全局 arg=nil，参数必须走环境变量
+etld=$(H="$d" lua -e '
+local h = os.getenv("H") or ""
+local two = { ["com.cn"]=1,["net.cn"]=1,["org.cn"]=1,["gov.cn"]=1,["edu.cn"]=1,["ac.cn"]=1,
+  ["co.jp"]=1,["ne.jp"]=1,["or.jp"]=1,["co.kr"]=1,["or.kr"]=1,["co.uk"]=1,["org.uk"]=1,["ac.uk"]=1,
+  ["com.hk"]=1,["org.hk"]=1,["edu.hk"]=1,["com.tw"]=1,["org.tw"]=1,["com.au"]=1,["net.au"]=1,["org.au"]=1,
+  ["co.in"]=1,["co.nz"]=1,["com.sg"]=1,["com.my"]=1,["com.br"]=1,["com.mo"]=1,["com.vn"]=1 }
+local a, b, c = h:match("^([^%.]+)%.([^%.]+)%.([^%.]+)$")
+if a and b and c then
+  local tail2 = b .. "." .. c
+  if two[tail2] then io.write(tail2) else io.write(a .. "." .. tail2) end
+  os.exit(0)
+end
+io.write(h:match("[^%.]+%.[^%.]+$") or h)
+' 2>/dev/null)
+case "$etld" in
+  ""|*[!a-z0-9.-]*|.*|*..*|*.*.*) notfound ;;
+esac
+case "$etld" in
+  10.*|127.*|169.254.*|192.168.*|0.*|255.*) notfound ;;
+esac
+
+# 缓存目录：优先 U 盘（不占 /data 闪存），软链断了自动重建
+FAVDIR=$MON/www/fav
+if [ ! -d "$FAVDIR" ] || [ ! -w "$FAVDIR" ]; then
+  for u in /mnt/usb-*; do
+    [ -d "$u/panel" ] || mkdir -p "$u/panel" 2>/dev/null
+    if [ -d "$u/panel" ] && [ -w "$u/panel" ]; then
+      mkdir -p "$u/panel/fav" 2>/dev/null
+      chmod 755 "$u/panel/fav" 2>/dev/null
+      rm -rf "$FAVDIR" 2>/dev/null
+      ln -s "$u/panel/fav" "$FAVDIR" 2>/dev/null
+      break
+    fi
+  done
+fi
+[ -d "$FAVDIR" ] || { mkdir -p "$FAVDIR" 2>/dev/null; }
+mkdir -p /tmp/fav_neg 2>/dev/null
+
+now=$(date +%s)
+cachef="$FAVDIR/$etld.bin"
+ctf="$FAVDIR/$etld.ct"
+negf="/tmp/fav_neg/$etld"
+
+# 正缓存 7 天有效
+if [ -s "$cachef" ] && [ -s "$ctf" ]; then
+  mt=$(date -r "$cachef" +%s 2>/dev/null || echo 0)
+  if [ $((now - mt)) -lt 604800 ]; then
+    ct=$(head -1 "$ctf")
+    printf 'Content-Type: %s\r\nContent-Length: %s\r\nCache-Control: public, max-age=86400\r\n\r\n' "$ct" "$(wc -c < "$cachef" | tr -d ' ')"
+    cat "$cachef"
+    exit 0
+  fi
+fi
+
+# 负缓存 30 分钟
+if [ -f "$negf" ]; then
+  mt=$(date -r "$negf" +%s 2>/dev/null || echo 0)
+  if [ $((now - mt)) -lt 1800 ]; then notfound; fi
+  rm -f "$negf"
+fi
+
+# 同域名并发合并锁（避免 10 个并发请求同时去 curl 上游）；残留 >25s 锁自动回收
+LDIR="/tmp/.favlk_$etld"
+got_lock=0
+i=0
+while [ $i -lt 4 ]; do
+  if mkdir "$LDIR" 2>/dev/null; then got_lock=1; break; fi
+  lmt=$(date -r "$LDIR" +%s 2>/dev/null || echo 0)
+  if [ "$lmt" -gt 0 ] && [ $((now - lmt)) -gt 25 ]; then rmdir "$LDIR" 2>/dev/null || true; continue; fi
+  # 别人正在抓：最多等 3 秒看缓存是否落盘；仍未落盘直接 404（不写负缓存！否则会毒化正在抓的同名域名）
+  if [ -s "$cachef" ]; then break; fi
+  i=$((i + 1))
+  sleep 1
+done
+if [ "$got_lock" -ne 1 ] && [ ! -s "$cachef" ]; then
+  printf 'Status: 404 Not Found\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n{"ok":false,"busy":1}\n'
+  exit 0
+fi
+
+fetch_and_save() {
+  tmp="/tmp/favimg.$$"
+  rm -f "$tmp"
+  # ① 官网 /favicon.ico 直连（国内站直连快）
+  curl -fsSL -m 5 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" -o "$tmp" "https://$etld/favicon.ico" </dev/null 2>/dev/null || true
+  kind=""
+  if [ -s "$tmp" ]; then
+    kind=$(lua "$LUA" imgcheck "$tmp" 40 2>/dev/null)
+    m=$(md5sum "$tmp" 2>/dev/null | cut -d' ' -f1)
+    case "$m" in b8a0bf372c762e966cc99ede8682bc71|95ac6da14da2b32a759491d0197c8181|5415af037bee87454c6b18b243bfa8fb|1b265873a6a11a032d79de1ae1ff08ff|2e20b3ff01cb18afc204b0d684b3d424|a981eac16aa5313d252c39c641526845) kind="" ;; esac
+  fi
+  # ② Google s2 走代理
+  if [ -z "$kind" ]; then
+    rm -f "$tmp"
+    MPORT=$(awk -F'[:[:space:]]+' '/^[[:space:]]*mixed-port:/ {print $2; exit}' /data/ShellCrash/config.yaml 2>/dev/null)
+    case "$MPORT" in ''|*[!0-9]*) MPORT=7890 ;; esac
+    curl -x "http://127.0.0.1:$MPORT" -fsSL -m 6 -A "Mozilla/5.0" -o "$tmp" "https://www.google.com/s2/favicons?domain=$etld&sz=64" </dev/null 2>/dev/null || true
+    if [ -s "$tmp" ]; then
+      kind=$(lua "$LUA" imgcheck "$tmp" 40 2>/dev/null)
+      m=$(md5sum "$tmp" 2>/dev/null | cut -d' ' -f1)
+      case "$m" in b8a0bf372c762e966cc99ede8682bc71|95ac6da14da2b32a759491d0197c8181|5415af037bee87454c6b18b243bfa8fb|1b265873a6a11a032d79de1ae1ff08ff|2e20b3ff01cb18afc204b0d684b3d424|a981eac16aa5313d252c39c641526845) kind="" ;; esac
+    fi
+  fi
+  # ③ 官网 favicon 走代理再试一次（境外站直连超时场景）
+  if [ -z "$kind" ]; then
+    rm -f "$tmp"
+    MPORT=${MPORT:-7890}
+    curl -x "http://127.0.0.1:$MPORT" -fsSL -m 6 -A "Mozilla/5.0" -o "$tmp" "https://$etld/favicon.ico" </dev/null 2>/dev/null || true
+    if [ -s "$tmp" ]; then
+      kind=$(lua "$LUA" imgcheck "$tmp" 40 2>/dev/null)
+      m=$(md5sum "$tmp" 2>/dev/null | cut -d' ' -f1)
+      case "$m" in b8a0bf372c762e966cc99ede8682bc71|95ac6da14da2b32a759491d0197c8181|5415af037bee87454c6b18b243bfa8fb|1b265873a6a11a032d79de1ae1ff08ff|2e20b3ff01cb18afc204b0d684b3d424|a981eac16aa5313d252c39c641526845) kind="" ;; esac
+    fi
+  fi
+  if [ -n "$kind" ]; then
+    ct="image/png"
+    case "$kind" in
+      jpg) ct="image/jpeg" ;;
+      gif) ct="image/gif" ;;
+      webp) ct="image/webp" ;;
+      ico) ct="image/x-icon" ;;
+    esac
+    cp "$tmp" "$cachef.t.$$" 2>/dev/null && mv -f "$cachef.t.$$" "$cachef" && chmod 644 "$cachef" 2>/dev/null
+    printf '%s\n' "$ct" > "$ctf.t.$$" && mv -f "$ctf.t.$$" "$ctf" && chmod 644 "$ctf" 2>/dev/null
+    rm -f "$negf" "$tmp"
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+fetch_failed=0
+if [ "$got_lock" = "1" ]; then
+  fetch_and_save || fetch_failed=1
+  rmdir "$LDIR" 2>/dev/null
+else
+  # 等锁超时再复查一次缓存
+  [ -s "$cachef" ] && [ -s "$ctf" ] || fetch_failed=2
+fi
+
+if [ -s "$cachef" ] && [ -s "$ctf" ]; then
+  ct=$(head -1 "$ctf")
+  printf 'Content-Type: %s\r\nContent-Length: %s\r\nCache-Control: public, max-age=86400\r\n\r\n' "$ct" "$(wc -c < "$cachef" | tr -d ' ')"
+  cat "$cachef"
+  exit 0
+fi
+
+# 只有真正抓到上游但全部校验失败才写负缓存；抢锁未轮到而失败的绝不写
+[ "$fetch_failed" = "1" ] && : > "$negf"
+notfound
