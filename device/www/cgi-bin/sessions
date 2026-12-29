@@ -1,0 +1,66 @@
+#!/bin/sh
+# sessions — 某终端某一天的访问会话（应用/域名 + 开始/结束时间 + 是否访问中）
+# 参数：ip=<终端IP>  day=YYYYMMDD（缺省今天）  k=<token>
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+
+. /data/monitor/cgi-auth.sh
+tok=$(cgi_token)
+if [ -z "$tok" ]; then tok=$(printf "%s" "&$QUERY_STRING&" | sed -n 's/.*&k=\([^&]*\).*/\1/p'); fi
+AUTH=/tmp/xq_live.auth
+now=$(date +%s)
+ok=0
+if [ -f "$AUTH" ]; then
+  ats=$(cut -f1 "$AUTH" 2>/dev/null)
+  atok=$(cut -f2 "$AUTH" 2>/dev/null)
+  if [ "$atok" = "$tok" ] && [ -n "$ats" ] && [ $((now - ats)) -lt 300 ]; then ok=1; fi
+fi
+if [ $ok -ne 1 ]; then
+  if [ -n "$tok" ]; then
+    c=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+    if [ "$c" = "200" ]; then ok=1; printf '%s\t%s\n' "$now" "$tok" > "$AUTH"; fi
+  fi
+fi
+if [ $ok -ne 1 ]; then
+  printf 'Status: 401 Unauthorized\r\n\r\n'
+  printf '{"ok":false,"code":401,"msg":"unauthorized"}'
+  exit 0
+fi
+printf '\r\n'
+
+qparam() {
+  printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n "s/^$1=//p" | head -1
+}
+IP=$(qparam ip)
+case "$IP" in ""|*[!0-9.]*) IP="" ;; esac
+DAY=$(qparam day)
+case "$DAY" in [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;; *) DAY=$(date +%Y%m%d) ;; esac
+TODAY=$(date +%Y%m%d)
+
+D=/tmp/visits
+mkdir -p "$D" 2>/dev/null
+
+# 查看今天时：若距上次采集已有 30s 以上，顺手拉一次 Clash 快照并跑汇总，
+# 让会话状态实时更新（visit_collect 自带 40s tick 节流和单实例锁）
+if [ "$DAY" = "$TODAY" ]; then
+  last=$(cat "$D/sess_lasttick" 2>/dev/null)
+  case "$last" in ""|*[!0-9]*) last=0 ;; esac
+  if [ $((now - last)) -ge 45 ]; then
+    curl -s -m 4 -o "$D/cur.tmp" http://127.0.0.1:9999/connections 2>/dev/null
+    sz=$(wc -c < "$D/cur.tmp" 2>/dev/null | tr -d ' ')
+    [ -z "$sz" ] && sz=0
+    if [ "$sz" -ge 20 ]; then mv -f "$D/cur.tmp" "$D/cur.json"; else rm -f "$D/cur.tmp"; fi
+    lua /data/monitor/visit_collect.lua 300 >/dev/null 2>"$D/err_sess.log" || true
+  fi
+fi
+lua /data/monitor/visit_sessions.lua "$IP" "$DAY"

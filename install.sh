@@ -376,6 +376,8 @@ add_cron "*/15 * * * * $MONITOR/miot.sh 4"         "monitor/miot.sh"
 add_cron "35 3 * * * $MONITOR/backup.sh run"       "monitor/backup.sh"
 add_cron "* * * * * $MONITOR/termctl.sh guard"     "monitor/termctl.sh"
 add_cron "*/10 * * * * $MONITOR/icon_auto.sh"      "monitor/icon_auto.sh"
+# 终端访问会话（最近 7 天）：每分钟无头采集一次，面板关着也持续记录
+add_cron "* * * * * $MONITOR/visit_auto.sh"          "monitor/visit_auto.sh"
 if [ "$DRY" = 0 ] && [ "$SANDBOX" = 0 ]; then
 	[ -f "$MONITOR/domain_rules_sync.sh" ] && sh "$MONITOR/domain_rules_sync.sh" >/dev/null 2>&1
 	[ -f "$MONITOR/svc_icon_init.sh" ] && ( sh "$MONITOR/svc_icon_init.sh" >/dev/null 2>&1 & )

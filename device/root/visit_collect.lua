@@ -241,6 +241,22 @@ local WIN = tonumber(mode) or 600
 if WIN < 60 then WIN = 60 elseif WIN > 3600 then WIN = 3600 end
 local now = os.time()
 
+-- 单实例锁：cron 的 visit_auto.sh 与 CGI（visits/sessions）可能同时触发 collect，后到者直接退出
+os.execute('mkdir -p "' .. D .. '" 2>/dev/null')
+local luaLock = D .. '/.lua.lock'
+do
+  local got = (os.execute('mkdir "' .. luaLock .. '" 2>/dev/null') == 0)
+  if not got then
+    local ts = tonumber(readFile(luaLock .. '/ts') or '0') or 0
+    if ts > 0 and (now - ts) > 60 then
+      os.execute('rm -rf "' .. luaLock .. '"')
+      got = (os.execute('mkdir "' .. luaLock .. '" 2>/dev/null') == 0)
+    end
+  end
+  if not got then return end
+  writeAtomic(luaLock .. '/ts', tostring(now))
+end
+
 -- 1) 本机 IP 集合（排除路由器自身流量、Docker 网桥流量）
 local ownIP = { ['127.0.0.1'] = true }
 local pip = io.popen("ip -4 addr show 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1")
@@ -533,6 +549,114 @@ if ctf then
   ctf:close()
 end
 writeAtomic(D .. '/ctprev.tsv', table.concat(ctcurLines, '\n') .. '\n')
+
+-- 4.5) 终端访问会话追踪（最近 7 天：某终端对某域名的访问起止时间） ————————————
+-- 数据逻辑：每 40s 一次 tick，把本轮真实流量里出现的 (ip, host) 视为「正在访问」；
+-- 会话状态存 /data/monitor/visits/sessions/active.tsv，超过 150s 没再出现才关闭，
+-- 关闭的会话按「开始日期」追加到 sessions/YYYYMMDD.tsv；跨午夜自动拆成两段。
+do
+  local SESS_D = '/data/monitor/visits/sessions'
+  local TICK = D .. '/sess_lasttick'
+  local lastTick = tonumber(readFile(TICK) or '0') or 0
+  if now - lastTick >= 60 then
+    writeAtomic(TICK, tostring(now))
+    os.execute('mkdir -p "' .. SESS_D .. '"')
+    local function dayStart(t)
+      local d = os.date('*t', t)
+      return t - (d.hour * 3600 + d.min * 60 + d.sec)
+    end
+    local todayStart = dayStart(now)
+    local todayKey = os.date('%Y%m%d', now)
+    local GRACE = 180
+    -- 本轮活跃会话（只看前景真实域名，后台心跳域名不算）
+    local seen = {}
+    for k, e in pairs(addAgg) do
+      if e.host and e.host ~= '' and not e.unk and (now - e.last) <= WIN
+         and not lm.is_bg(ctx, e.host) then
+        local host = e.host:lower()
+        local aid = lm.match_host(ctx, host) or e.aid or ''
+        seen[e.src .. '\t' .. host] = { ip = e.src, host = host, aid = aid }
+      end
+    end
+    -- 读入上一轮活跃表
+    local active = {}
+    local as = readFile(SESS_D .. '/active.tsv')
+    if as then
+      for line in as:gmatch('[^\n]+') do
+        local ip, host, aid, s, l = line:match('^([^\t]+)\t([^\t]+)\t([^\t]*)\t(%d+)\t(%d+)$')
+        if ip then active[ip .. '\t' .. host] = { ip = ip, host = host, aid = aid, start = tonumber(s), last = tonumber(l) } end
+      end
+    end
+    local closing = {}   -- dayKey -> { 行, ... }
+    local function close(v, s, e)
+      if e < s then e = s end
+      local dk = os.date('%Y%m%d', s)
+      local t = closing[dk]; if not t then t = {}; closing[dk] = t end
+      t[#t + 1] = v.ip .. '\t' .. v.host .. '\t' .. (v.aid or '') .. '\t' .. s .. '\t' .. e
+    end
+    local outAct = {}
+    for k, v in pairs(active) do
+      local s = seen[k]
+      if s then
+        if os.date('%Y%m%d', v.start) ~= todayKey then
+          close(v, v.start, todayStart - 1)
+          v.start = todayStart
+        end
+        if s.aid and s.aid ~= '' then v.aid = s.aid end
+        v.last = now
+        outAct[k] = v
+        seen[k] = nil
+      elseif now - v.last > GRACE then
+        close(v, v.start, v.last)
+      else
+        outAct[k] = v
+      end
+    end
+    for k, s in pairs(seen) do
+      outAct[k] = { ip = s.ip, host = s.host, aid = s.aid or '', start = now, last = now }
+    end
+    -- 追加已结束会话（按开始日期归档）
+    for dk, lines in pairs(closing) do
+      local f = io.open(SESS_D .. '/' .. dk .. '.tsv', 'a')
+      if f then f:write(table.concat(lines, '\n') .. '\n'); f:close() end
+    end
+    -- 写活跃表
+    local al = {}
+    for k, v in pairs(outAct) do
+      al[#al + 1] = v.ip .. '\t' .. v.host .. '\t' .. (v.aid or '') .. '\t' .. v.start .. '\t' .. v.last
+    end
+    writeAtomic(SESS_D .. '/active.tsv', table.concat(al, '\n') .. (#al > 0 and '\n' or ''))
+    -- 每小时一次：删除 7 天前的历史文件；单文件过大截断保留最后 3000 行
+    if os.date('%M', now) == '00' then
+      local cutoff = os.date('%Y%m%d', now - 6 * 86400)
+      local p = io.popen('ls -1 "' .. SESS_D .. '" 2>/dev/null')
+      if p then
+        for fn in p:lines() do
+          local dk = fn:match('^(%d%d%d%d%d%d%d%d)%.tsv$')
+          if dk then
+            local pth = SESS_D .. '/' .. fn
+            if dk < cutoff then
+              os.remove(pth)
+            else
+              local f = io.open(pth, 'rb')
+              local sz = 0
+              if f then sz = f:seek('end') or 0; f:close() end
+              if sz > 500000 then
+                local s2 = readFile(pth) or ''
+                local lines = {}
+                for l in s2:gmatch('[^\n]+') do lines[#lines + 1] = l end
+                local keep = {}
+                for i = math.max(1, #lines - 2999), #lines do keep[#keep + 1] = lines[i] end
+                writeAtomic(pth, table.concat(keep, '\n') .. '\n')
+              end
+            end
+          end
+        end
+        p:close()
+      end
+    end
+  end
+end
 
 -- 5) 与持久化窗口累加器合并（src + host -> bytes, last, n），仅保留窗口内活跃项
 local agg = {}

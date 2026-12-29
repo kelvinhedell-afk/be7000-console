@@ -275,3 +275,39 @@ Clash 挂掉时 `/visits` 返回 `{"ok":false,"err":"clash-unavailable","rows":[
 | 7 | 顶部状态条 | 「数据实时更新中」，不会长期停在「数据加载中…」 |
 | 8 | 手机 393×851 | 无横向溢出 |
 | 9 | `sh /data/monitor/selftest.sh` | 通过率 100% |
+| 10 | 行为管理 → 终端 → 详情 | 有「终端管理」条；「最近 7 天访问记录」日期可切换、当天有会话行 |
+
+---
+
+## 9 终端访问会话：最近 7 天应用 / 域名的起止时间（2026-12-30）
+
+原来的「正在访问」只反映**打开面板那一刻**的 Clash 会话：面板关着、或某个连接已经断了，就看不到这台终端历史上什么时候用过什么。第 9 节把访问记录变成可回看的 7 天会话流水，并把限速 / 断网入口放进终端详情。
+
+### 9.1 采集（一直跑，不依赖面板）
+
+- `device/root/visit_auto.sh` 由 cron **每分钟**执行（`install.sh` 里 `add_cron "* * * * * $MONITOR/visit_auto.sh"`）：拉 Clash `/connections` 快照、每 25 s 刷新一次 AdGuard querylog、再调用 `lua visit_collect.lua 300`。面板关着也持续记录。
+- `visit_collect.lua` 在原有聚合之后新增「4.5 终端访问会话」段：tick 之间用 `/tmp/visits/sess_lasttick` 做 60 s 节流；脚本开头有 `mkdir /tmp/visits/.lua.lock` 单实例锁（锁文件 60 s 过期），所以 cron 与 CGI 并发触发也不会重复写。
+- 只有**有域名**且不是 `unk`、不是后台探测（`is_bg`）的流量才入会话；应用归属用 `libmatch.match_host`。
+- 会话状态存 `/data/monitor/visits/sessions/active.tsv`（`ip\thost\taid\tstart\tlast`）；`now - last > 180` 秒视为结束，写入 `/data/monitor/visits/sessions/YYYYMMDD.tsv`（`ip\thost\taid\tstart\tend`）。跨天的会话在零点切分，两段分别归到各自的日期。
+- 保留 7 天：每小时清理 `< 今天-6` 的文件；单文件超过 500 KB 时截断保留最后 3000 行。
+
+### 9.2 接口
+
+`GET /cgi-bin/sessions?ip=192.168.31.194&day=YYYYMMDD&k=<token>`
+
+- `day` 省略即今天；`days` 返回最近 7 天（含今天）的日期列表，`sessions` 按开始时间倒序，最多 2000 条；每条 `[host, appId, start, end, active]`。
+- 查的是今天且 `sess_lasttick` 超过 45 s 时，接口会即时补一次 Clash + 采集（cron 停了的兜底）。
+- 返回 `{"ok":true,"ip","day","now","days":[...],"total","sessions":[...]}`。
+
+### 9.3 前端（行为管理 → 终端）
+
+- 点终端名称或操作列的「详情」打开弹窗后，除原有的实时/今日/累计与「正在使用的应用 / 正在访问的网址」外，新增：
+  - **终端管理**条：断网 / 一键限速 / 自定义限速，右侧显示当前联网与限速状态；
+  - **最近 7 天访问记录**：7 个日期按钮（默认今天），应用 / 域名、开始、结束（访问中显示实时时钟，结束后显示结束时刻）、状态（访问中 · 已 X / 已结束 · 持续 X）四列；当天每 10 s 自动刷新，切到历史日不轮询。
+- 自定义限速弹窗层级提到 `z-[60]`，不会压在终端详情下面；关闭请用弹窗右上角关闭按钮或点遮罩（不会停掉轮询外的计时器，`closeDetail` 统一清）。
+
+### 9.4 已知边界
+
+- 纯 IP、反查不出域名的连接不入会话（`unk` 跳过）；QUIC 只有设备级粒度，同样没有域名。
+- cron/visit_auto.sh 若被停掉，历史数据不会再增长，但下一次打开详情（查今天）会即时补采一次。
+- 只记录「时间段」不记录次数，也不会记录非网络访问；`sessions/` 目录与 `active.tsv` 权限为 `0600`。

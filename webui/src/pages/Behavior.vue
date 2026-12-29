@@ -27,6 +27,15 @@ const actRows = ref([])
 const appsIdx = ref(loadAppCache())
 const devQuery = ref('')
 const devDetail = ref(null)
+// —— 行为详情：最近 7 天访问会话（应用/域名 + 起止时间 + 是否访问中）——
+const sessDay = ref('')
+const sessDays = ref([])
+const sessRows = ref([])
+const sessTotal = ref(0)
+const sessLoading = ref(false)
+const sessErr = ref('')
+let sessTimer = null
+let sessSeq = 0
 const devNames = ref({})
 const remarks = ref({})
 const appByIp = ref({})
@@ -581,8 +590,100 @@ const lastSeen = computed(() => {
   return m
 })
 
+function stopSessTimer() {
+  if (sessTimer) { clearInterval(sessTimer); sessTimer = null }
+}
+function closeDetail() {
+  devDetail.value = null
+  stopSessTimer()
+  sessSeq++
+}
+async function loadSessions(day) {
+  const d = devDetail.value
+  if (!d || !d.row) return
+  const ip = d.row.ip
+  const useDay = day || sessDay.value || ''
+  const seq = ++sessSeq
+  sessLoading.value = true
+  sessErr.value = ''
+  try {
+    const r = await qcg('/sessions?ip=' + encodeURIComponent(ip) + (useDay ? '&day=' + encodeURIComponent(useDay) : ''), 30000)
+    if (seq !== sessSeq || !devDetail.value || devDetail.value.row.ip !== ip) return
+    if (r && r.ok) {
+      if (Array.isArray(r.days) && r.days.length) {
+        sessDays.value = r.days
+        const today = r.days[r.days.length - 1]
+        if (!sessDay.value || !r.days.includes(sessDay.value)) sessDay.value = today
+      }
+      sessRows.value = Array.isArray(r.sessions) ? r.sessions : []
+      sessTotal.value = Number(r.total) || 0
+    } else {
+      sessErr.value = (r && r.msg) || '加载失败'
+    }
+  } catch (e) {
+    if (seq === sessSeq) sessErr.value = e.message || '加载失败'
+  } finally {
+    if (seq === sessSeq) sessLoading.value = false
+  }
+}
+function pickSessDay(day) {
+  if (sessDay.value === day) return
+  sessDay.value = day
+  sessRows.value = []
+  sessTotal.value = 0
+  loadSessions(day)
+}
+function startSessTimer() {
+  stopSessTimer()
+  sessTimer = setInterval(() => {
+    const d = devDetail.value
+    if (!d || !d.row) return
+    const today = sessDays.value[sessDays.value.length - 1] || ''
+    if (!sessDay.value || sessDay.value === today) loadSessions(today)
+  }, 10000)
+}
+function fmtClock(ts) {
+  const d = new Date((Number(ts) || 0) * 1000)
+  const p = n => String(n).padStart(2, '0')
+  return p(d.getHours()) + ':' + p(d.getMinutes())
+}
+function durText(sec) {
+  sec = Math.max(0, Number(sec) || 0)
+  if (sec < 60) return '不足 1 分钟'
+  const m = Math.floor(sec / 60)
+  if (m < 60) return m + ' 分钟'
+  const h = Math.floor(m / 60), r = m % 60
+  return h + ' 小时' + (r ? ' ' + r + ' 分钟' : '')
+}
+function sessStatus(r) {
+  const s = Number(r[2]) || 0, e = Number(r[3]) || 0
+  if (r[4]) return '访问中 · 已 ' + durText(Math.floor(Date.now() / 1000) - s)
+  return '已结束 · 持续 ' + durText(e - s)
+}
+function sessApp(r) {
+  return appOfVisitRow(appIndex.value, r[0] || '', r[1] || '') || null
+}
+function sessName(r) {
+  const a = sessApp(r)
+  return (a && a.name) ? a.name : (r[0] || '—')
+}
+function dayLabel(d, i, n) {
+  const md = d.slice(4, 6) + '-' + d.slice(6, 8)
+  if (i === n - 1) return '今天 ' + md
+  if (i === n - 2) return '昨天 ' + md
+  return md
+}
 async function openDetail(c) {
+  stopSessTimer()
+  sessSeq++
+  sessDay.value = ''
+  sessDays.value = []
+  sessRows.value = []
+  sessTotal.value = 0
+  sessErr.value = ''
   devDetail.value = { row: c, loading: true, apps: [], sites: [] }
+  loadSessions('')
+  startSessTimer()
   try {
     const d = await qcg('/activity?ip=' + encodeURIComponent(c.ip) + '&limit=150', 15000)
     const rows = (d && d.data) || []
@@ -1262,10 +1363,19 @@ onActivated(() => { startTimers() })
 onDeactivated(() => { stopTimers() })
 onUnmounted(() => {
   stopTimers()
+  stopSessTimer()
+  sessSeq++
   document.removeEventListener('visibilitychange', onVisible)
 })
 
 watch([fIp, fQ, fStatus], () => { auditPage.value = 1 })
+// 终端列表刷新后同步弹窗里的终端对象（断网/限速状态跟着最新数据走）
+watch(clients, () => {
+  const d = devDetail.value
+  if (!d || !d.row) return
+  const c = clients.value.find(x => x.ip === d.row.ip)
+  if (c) d.row = c
+})
 
 watch(tab, v => {
   // 离开看板后丢掉排队的 metrics，别让 1 秒轮询把后面的大 CGI 挤超时
@@ -1567,7 +1677,7 @@ watch(tab, v => {
                 <div class="flex items-center gap-1.5">
                   <input type="checkbox" :checked="!!selIps[c.ip]" @change="toggleSel(c.ip, $event.target.checked)" />
                   <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="(c.blocked || qosOf(c).blocked) ? 'bg-danger' : (c.online ? 'bg-ok' : 'bg-faint')"></span>
-                  <span class="text-[14px] font-medium truncate">{{ name(c) }}</span>
+                  <span class="text-[14px] font-medium truncate cursor-pointer hover:text-signal" @click="openDetail(c)">{{ name(c) }}</span>
                 </div>
                 <div class="text-[11px] text-faint font-mono mt-0.5">{{ c.ip }} · {{ c.mac }}</div>
                 <div v-if="devMeta(c)" class="text-[10px] text-faint/80 mt-0.5 truncate">{{ devMeta(c) }}</div>
@@ -1609,7 +1719,7 @@ watch(tab, v => {
       </div>
 
       <!-- 自定义限速弹窗 -->
-      <div v-if="limitModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" @click.self="limitModal = null">
+      <div v-if="limitModal" class="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4" @click.self="limitModal = null">
         <div class="bg-surface border border-line rounded-[6px] w-full max-w-[460px] shadow-xl">
           <div class="flex items-center justify-between px-4 h-12 border-b border-line">
             <span class="text-[14px] font-medium">自定义限速 · {{ name(limitModal) }}</span>
@@ -1645,11 +1755,11 @@ watch(tab, v => {
         </div>
       </div>
 
-      <div v-if="devDetail" class="fixed inset-0 bg-black/70 flex items-center justify-center p-6 z-50" @click.self="devDetail = null">
+      <div v-if="devDetail" class="fixed inset-0 bg-black/70 flex items-center justify-center p-6 z-50" @click.self="closeDetail">
         <div class="card w-full max-w-[760px] max-h-[86vh] flex flex-col">
           <div class="flex items-center justify-between px-5 h-12 border-b border-line">
             <span class="text-[13px] font-medium">{{ name(devDetail.row) }} · 行为详情</span>
-            <button class="btn" @click="devDetail = null">关闭</button>
+            <button class="btn" @click="closeDetail">关闭</button>
           </div>
           <div class="p-5 overflow-auto space-y-4">
             <div class="grid grid-cols-3 gap-3">
@@ -1658,6 +1768,60 @@ watch(tab, v => {
               <div class="bg-raised rounded-lg p-3"><div class="label">累计</div><div class="text-[13px] mt-1 tabular-nums">↑{{ bytes(devDetail.row.total_up) }} ↓{{ bytes(devDetail.row.total_down) }}</div></div>
             </div>
             <div class="text-[12px] text-muted">IP {{ devDetail.row.ip }} · MAC {{ devDetail.row.mac || '-' }} · {{ devType(devDetail.row) }}</div>
+            <!-- 终端管理：断网 / 限速（与列表操作同一套 qos 接口） -->
+            <div class="bg-raised rounded-lg p-3 flex flex-wrap items-center gap-2">
+              <span class="label">终端管理</span>
+              <button class="btn h-7 px-2 text-[11px]" :class="(devDetail.row.blocked || qosOf(devDetail.row).blocked) ? '' : 'btn-danger'" :disabled="qosBusy === devDetail.row.ip" @click="toggleNetFast(devDetail.row)">{{ (devDetail.row.blocked || qosOf(devDetail.row).blocked) ? '恢复上网' : '断网' }}</button>
+              <button class="btn h-7 px-2 text-[11px]" :class="qosOf(devDetail.row).tag === 'onekey' ? 'btn-primary' : ''" :disabled="qosBusy === devDetail.row.ip" @click="applyOneKey(devDetail.row)">{{ qosOf(devDetail.row).tag === 'onekey' && hasLimit(devDetail.row) ? '取消一键' : '一键限速' }}</button>
+              <button class="btn h-7 px-2 text-[11px]" @click="openLimitModal(devDetail.row)">自定义限速</button>
+              <span class="text-[11px] ml-auto" :class="(devDetail.row.blocked || qosOf(devDetail.row).blocked) ? 'text-danger' : 'text-muted'">
+                <template v-if="devDetail.row.blocked || qosOf(devDetail.row).blocked">已断网</template>
+                <template v-else-if="hasLimit(devDetail.row)">限速中 ↑{{ kbpsLabel(qosOf(devDetail.row).up_kbps) }} / ↓{{ kbpsLabel(qosOf(devDetail.row).down_kbps) }}（{{ limitTagText(qosOf(devDetail.row).tag) }}）</template>
+                <template v-else>正常联网 · 不限速</template>
+              </span>
+            </div>
+            <!-- 最近 7 天访问记录：应用/域名的开始/结束时间 + 是否访问中 -->
+            <div>
+              <div class="flex items-center justify-between gap-2 mb-2">
+                <div class="label">最近 7 天访问记录（应用 / 域名到底访问了多久）</div>
+                <button class="btn h-7 px-2 text-[11px]" :disabled="sessLoading" @click="loadSessions(sessDay)">{{ sessLoading ? '刷新中…' : '刷新' }}</button>
+              </div>
+              <div class="flex flex-wrap gap-1.5 mb-2">
+                <button v-for="(d, i) in sessDays" :key="d" class="btn h-7 px-2 text-[11px]" :class="sessDay === d ? 'btn-primary' : ''" @click="pickSessDay(d)">{{ dayLabel(d, i, sessDays.length) }}</button>
+              </div>
+              <div class="text-[11px] text-faint mb-1.5">
+                <template v-if="sessDay === sessDays[sessDays.length - 1]">当天实时记录（约每分钟采集一次，关闭面板也会持续记录）</template>
+                <template v-else>历史记录 · 共 {{ sessTotal }} 条</template>
+              </div>
+              <div v-if="sessErr" class="text-[12px] text-danger mb-1.5">{{ sessErr }}</div>
+              <div class="max-h-[320px] overflow-auto border border-line rounded-lg">
+                <table v-if="sessRows.length" class="w-full">
+                  <thead><tr>
+                    <th class="th">应用 / 域名</th><th class="th">开始</th><th class="th">结束</th><th class="th">状态</th>
+                  </tr></thead>
+                  <tbody>
+                    <tr v-for="(r, i) in sessRows" :key="r[0] + '|' + r[2] + '|' + i">
+                      <td class="td">
+                        <div class="text-[12px] flex items-center gap-1.5">
+                          <span class="w-4 h-4 shrink-0 rounded bg-raised text-[9px] text-faint flex items-center justify-center overflow-hidden">
+                            <img v-if="sessApp(r) && appIconSrc(sessApp(r))" :src="appIconSrc(sessApp(r))" class="w-full h-full object-contain" @error="onAppImgErr(sessApp(r))" />
+                            <template v-else>{{ (sessName(r) || '?').slice(0, 1) }}</template>
+                          </span>
+                          <span class="truncate max-w-[260px]">{{ sessName(r) }}</span>
+                        </div>
+                        <div v-if="sessApp(r)" class="text-[10px] text-faint font-mono truncate max-w-[360px] mt-0.5">{{ r[0] }}</div>
+                      </td>
+                      <td class="td text-[12px] tabular-nums whitespace-nowrap">{{ fmtClock(r[2]) }}</td>
+                      <td class="td text-[12px] tabular-nums whitespace-nowrap" :class="r[4] ? 'text-ok' : ''">{{ r[4] ? '访问中' : fmtClock(r[3]) }}</td>
+                      <td class="td text-[11px] whitespace-nowrap" :class="r[4] ? 'text-ok' : 'text-faint'">{{ sessStatus(r) }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <div v-else-if="sessLoading" class="text-[12px] text-faint p-3">加载中…</div>
+                <div v-else class="text-[12px] text-faint p-3">这一天暂无访问记录</div>
+              </div>
+              <div v-if="sessTotal > sessRows.length" class="text-[11px] text-faint mt-1">仅显示最近 {{ sessRows.length }} 条（共 {{ sessTotal }} 条）</div>
+            </div>
             <div>
               <div class="label mb-2">正在使用的应用</div>
               <div class="flex flex-wrap gap-2">
