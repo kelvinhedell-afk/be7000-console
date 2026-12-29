@@ -144,9 +144,31 @@ if "$D" ps --format '{{.Names}}' 2>/dev/null | grep -qx adguardhome; then
     while iptables -t nat -D PREROUTING -s 192.168.31.0/24 -p tcp --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null; do :; done
     iptables -t nat -I PREROUTING 1 -s 192.168.31.0/24 -p udp --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null
     iptables -t nat -I PREROUTING 1 -s 192.168.31.0/24 -p tcp --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null
+    # IPv6 DNS 同理：手机的 DNS 查询走 IPv6 时会被 ShellCrash 的 shellcrashv6_dns 劫到 Clash 1053，
+    # 绕过 AdGuard 导致上网记录整台设备缺失；在 PREROUTING 最前按 LAN 网桥重定向到 AdGuard 5353。
+    for b in /sys/class/net/br-*; do
+        [ -e "$b" ] || continue
+        bi=${b##*/}
+        for p in udp tcp; do
+            while ip6tables -t nat -D PREROUTING -i "$bi" -p "$p" --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null; do :; done
+        done
+    done
+    for bi in br-lan br-miot; do
+        [ -e "/sys/class/net/$bi" ] || continue
+        for p in udp tcp; do
+            ip6tables -t nat -I PREROUTING 1 -i "$bi" -p "$p" --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null
+        done
+    done
 else
     while iptables -t nat -D PREROUTING -s 192.168.31.0/24 -p udp --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null; do :; done
     while iptables -t nat -D PREROUTING -s 192.168.31.0/24 -p tcp --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null; do :; done
+    for b in /sys/class/net/br-*; do
+        [ -e "$b" ] || continue
+        bi=${b##*/}
+        for p in udp tcp; do
+            while ip6tables -t nat -D PREROUTING -i "$bi" -p "$p" --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null; do :; done
+        done
+    done
 fi
 
 # 终端断网 / 限速规则恢复（termctl.sh 管理 XQBLK/XQOS_IN 及 SKIP_HWNAT4QOS 与 br-lan/br-miot HTB，重刷幂等）

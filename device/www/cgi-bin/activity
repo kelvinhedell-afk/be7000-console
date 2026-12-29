@@ -32,13 +32,6 @@ case "$ip" in *[!0-9.]*) ip="" ;; esac
 q=$(printf '%s' "$q" | tr -cd 'A-Za-z0-9._-')
 case "$lim" in ""|*[!0-9]*) lim=200 ;; esac
 [ "$lim" -gt 2000 ] && lim=2000
-if [ -n "$q" ]; then
-  search="$q"
-else
-  search="$ip"
-fi
-if [ -z "$search" ]; then
-  curl -s -m 30 -H "Authorization: Basic $(cat /data/monitor/agh.auth 2>/dev/null)" "http://127.0.0.1:3000/control/querylog?limit=$lim"
-else
-  curl -s -m 30 -H "Authorization: Basic $(cat /data/monitor/agh.auth 2>/dev/null)" "http://127.0.0.1:3000/control/querylog?limit=$lim&search=$search"
-fi
+# 取数、IPv6 客户端归一与终端过滤都在 activity.lua 里做（IPv6 DNS 重定向后 client 可能是
+# fe80:: / 2408:...，要按 ARP/邻居表/ip6map.tsv 映射回 IPv4，并合并该终端的所有 IPv6 别名）。
+exec lua /data/monitor/activity.lua "$lim" "$ip" "$q"

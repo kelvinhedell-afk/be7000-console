@@ -11,6 +11,14 @@
 
 （下一次改动写在这里，发版时移入对应版本段。）
 
+## [1.1.3] - 2026-12-30
+
+### 修复
+
+- **行为管理 → 上网记录整台设备缺失（如 iPhone「谢意」）**：设备优先用 IPv6 DNS 时，查询在 `ip6tables nat PREROUTING` 就被 ShellCrash 的 `shellcrashv6_dns` 链（`fe80::/10`、`fd00::/8`、`2408:...::/64` 的 53 端口）劫持到 Clash `1053`，绕过 AdGuard；AdGuard 的 `LAN:53 → 5353` 重定向此前只匹配 IPv4（`-s 192.168.31.0/24`），所以这类设备的查询完全不会进 querylog。现在 `ensure.sh` 在 AdGuard 运行时额外把 `br-lan` / `br-miot` 的 IPv6 `tcp/udp :53` 用 `ip6tables -t nat -I PREROUTING 1` 重定向到 AdGuard `5353`（每次先逐条 `-D` 再 `-I` 到最前，排在 `shellcrashv6_dns` 之前；AdGuard 未运行时清理这些规则）。
+- **IPv6 客户端在上网记录里显示成裸地址、按终端筛选漏记录**：新增 `device/root/activity.lua`，`/cgi-bin/activity` 改由它取 AdGuard querylog——用 `/proc/net/arp` + `ip -6 neigh` + `visits/ip6map.tsv` 把 IPv6 客户端（`fe80::` 链路本地 / `2408:...` 隐私地址）归一成 IPv4 设备；按终端过滤时合并该 IPv4 与该终端学到的全部 IPv6 别名分别查询、合并去重后再过滤。`visit_collect.lua` 的 `ip6map.tsv` 同时持久化 `fe80` 映射（此前排除 fe80），邻居项过期也能认回设备。
+- 实测（2026-12-30）：`ensure.sh` 后 `ip6tables -t nat -S PREROUTING` 前 4 条为 `br-miot`/`br-lan` 的 `tcp/udp :53 → 5353`；从 PC 走 IPv6 解析随机域名后 `/cgi-bin/activity?ip=192.168.31.238` 能查到该记录且 client 已归一为 `192.168.31.238`；iPhone 的 `fe80::183e:...` 查询归一为 `192.168.31.86`；`selftest.sh` 57/57（100%）。
+
 ## [1.1.2] - 2026-12-30
 
 ### 修复

@@ -395,3 +395,31 @@ ShellCrash 启动时会在 `PREROUTING` 插入 `shellcrash_dns`（`udp/tcp 53 �
 实测开销（设备上）：`/activity?limit=80` 响应 ~40 KB、~0.35 s；`limit=400` ~195 KB、~0.37 s；
 AdGuard 每次 querylog 请求固定约 15 jiffies（~0.15 s 单核，limit=1 也是 15），空闲 5 秒增量为 0；鉴权检查 2.8 ms。
 按 5 秒轮询折算约 3% 单核（4 核 ≈ 0.75%），10 秒则约 1.5% 单核。
+
+## 13 IPv6 DNS 绕过 AdGuard：整台设备缺席上网记录（2026-12-30）
+
+### 13.1 现象与根因
+
+用户反馈「谢意」（iPhone，192.168.31.86）在概览/上网记录里长期看不到访问（例如刚用过米家、App Store 更新）。
+排查发现：
+
+- 该手机偶尔有 IPv4 查询进过 AdGuard（最后一条在 2026-12-29 20:58），之后 9 小时 0 条；统计里也没有任何 `apple`/`itunes`/`mzstatic` 域名；
+- `ip6tables -t nat -S PREROUTING` 顶部是 `-p udp/tcp --dport 53 -j shellcrashv6_dns`，该链把 `fe80::/10`、`fd00::/8`、`2408:8256:8e80:10ab::/64` 源地址的 53 端口全部 `REDIRECT --to-ports 1053`（Clash），**排在 AdGuard 之前**；其中 fe80 规则计数持续增长（11k+ 包）；
+- 而 AdGuard 的 nat 重定向只有 IPv4 规则（`-s 192.168.31.0/24`），因此走 IPv6 DNS 的设备（iPhone 优先用 RDNSS 下发的路由器链路本地地址）完全绕过 AdGuard；
+- AdGuard 本身监听 `:::5353`（双栈），把 IPv6 的 53 也重定向到 5353 即可；重定向后 querylog 的 `client` 是 IPv6（`fe80::` 或 `2408:...`），页面按 IPv4 认设备会变成裸地址、按终端过滤也匹配不到。
+
+### 13.2 修法
+
+1. `ensure.sh`（AdGuard 运行时）：先 `ip6tables -t nat -D PREROUTING -i <br> -p tcp|udp --dport 53 -j REDIRECT --to-ports 5353` 删除所有 `br-*` 旧规则，再对 `br-lan`、`br-miot` 用 `-I PREROUTING 1` 插到最前（排在 `shellcrashv6_dns` 之前）；AdGuard 未运行时只做清理。IPv4 规则仍按原逻辑删除重插。
+2. 新增 `device/root/activity.lua`，`/cgi-bin/activity` 改为 `exec lua /data/monitor/activity.lua "$lim" "$ip" "$q"`：
+   - 用 `/proc/net/arp` + `ip -6 neigh`（含 fe80）+ `visits/ip6map.tsv` 建立 IPv6 → IPv4 映射，把返回记录的 `client` 归一成 IPv4；
+   - 只按终端过滤（`ip=`）时，收集该 IPv4 的全部 IPv6 别名（`ip6map` + 邻居表），逐个用 AdGuard `search=<别名>` 拉取，合并去重后归一、过滤、按时间倒序并截到 `limit`；
+   - `q=` 域名关键词仍由 AdGuard 服务端 `search=` 过滤；若同时给了 `ip=`，在归一后按终端再过滤一次。
+3. `visit_collect.lua` 的 `saveIp6Map()` 不再排除 `fe80`（此前只持久化全局 2408 地址），邻居项过期后仍能靠 `ip6map.tsv` 认回设备（保留 30 天）。
+
+### 13.3 验证
+
+- `ip6tables -t nat -S PREROUTING | head`：前 4 条是 `br-miot` / `br-lan` 的 `tcp/udp :53 → 5353`，`shellcrashv6_dns` 在其后；
+- PC 用 `Resolve-DnsName -Server 2408:...::1` 解析随机域名 → `/cgi-bin/activity?q=<随机名>` 返回 `"client":"192.168.31.238"`（原始记录 client 是 PC 的 2408 地址）；
+- `/cgi-bin/activity?ip=192.168.31.238` 能查出刚才的记录；`ip=192.168.31.86` 出现 iPhone 的 `device-config.pcms.apple.com` 等；`ip6map.tsv` 新增 7 条 fe80 → IPv4 映射；
+- `selftest.sh` 57/57（100%）。

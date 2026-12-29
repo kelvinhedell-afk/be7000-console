@@ -97,7 +97,8 @@ do
   if pn then
     for line in pn:lines() do
       local a, dev, mac = line:match('^(%S+)%s+dev%s+(%S+)%s+lladdr%s+(%S+)')
-      if a and dev and mac and (dev == 'br-lan' or dev == 'br-miot' or dev:match('^br%-')) and not line:match('FAILED') and a:sub(1, 4) ~= 'fe80' then
+      -- fe80 链路本地地址也落盘：iPhone 发 DNS 时源地址常是 fe80::，上网记录要靠它认回设备
+      if a and dev and mac and (dev == 'br-lan' or dev == 'br-miot' or dev:match('^br%-')) and not line:match('FAILED') then
         local v4 = macTo4[mac:lower()]
         if v4 then ip6To4[a:lower()] = v4 end
       end
