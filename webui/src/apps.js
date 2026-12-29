@@ -267,6 +267,13 @@ export function loadAppCache() {
   } catch (e) { }
   return []
 }
+export function loadAppCacheTs() {
+  try {
+    const o = JSON.parse(localStorage.getItem(APP_CACHE) || 'null')
+    if (o && Array.isArray(o.list) && o.list.length) return Number(o.ts) || 0
+  } catch (e) { }
+  return 0
+}
 export function saveAppCache(list) {
   try { if (Array.isArray(list) && list.length) localStorage.setItem(APP_CACHE, JSON.stringify({ ts: Date.now(), list })) } catch (e) { }
 }

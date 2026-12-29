@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { enqueue } from '../queue'
-import { buildAppIndex, appOfHost, appOfVisitRow, isBackground, etld, favUrl, fmtBytes, loadAppCache, saveAppCache } from '../apps'
+import { buildAppIndex, appOfHost, appOfVisitRow, isBackground, etld, favUrl, fmtBytes, loadAppCache, loadAppCacheTs, saveAppCache } from '../apps'
 import { cgiJson } from '../cgi'
 
 const HOST = location.hostname
@@ -113,6 +113,7 @@ function up(sec) {
 }
 
 async function loadWan() {
+  if (document.hidden) return
   if (!begin('wan')) return
   try { wan.value = await qcg('wan', 6000) } catch (e) { } finally { end('wan') }
 }
@@ -122,21 +123,28 @@ async function loadSys() {
   try { sys.value = await qcg('sysinfo', 8000); lastOk.value = Date.now() } catch (e) { } finally { end('sys') }
 }
 async function loadExtras() {
+  if (document.hidden || !isActive) return
   if (!begin('extras')) return
   try {
     try { const d = await qcg('clients?action=clients', 8000); if (Array.isArray(d)) clients.value = d } catch (e) { }
     try { const d = await qcg('conn', 5000); if (d) conn.value = d } catch (e) { }
-    if (!apps.value.length || Date.now() - lastAppsLoad > 120000) ensureApps()
-    if (!inflight.act || Date.now() - inflight.act > 60000) {
-      inflight.act = Date.now()
-      try { const d = await qcg('activity?limit=200', 10000); if (d && d.data) rows.value = d.data } catch (e) { }
-    }
+    if (!apps.value.length || Date.now() - lastAppsLoad > 600000) ensureApps()
   } finally { end('extras') }
+}
+
+// DNS 查询日志回退（100 KB / ~350ms 的慢 CGI）：只有 visits 不可用或没有流量记录时才拉
+async function loadActivity() {
+  if (document.hidden) return
+  if (!inflight.act || Date.now() - inflight.act > 60000) {
+    inflight.act = Date.now()
+    try { const d = await qcg('activity?limit=200', 10000); if (d && d.data) rows.value = d.data } catch (e) { }
+  }
 }
 
 // 应用库：首屏被队列挤掉时重试，成功后写本地缓存供下次秒开
 let appTries = 0
-let lastAppsLoad = 0
+let lastAppsLoad = loadAppCacheTs()
+let isActive = false
 async function ensureApps() {
   try {
     const d = await qcg('apps', 12000)
@@ -148,15 +156,19 @@ async function ensureApps() {
 
 // 实时连接（Clash /connections 累计）：真实字节 + 真实 SNI，替代 DNS 查询日志
 async function loadVisits() {
+  if (document.hidden) return
   if (!begin('visits', 4000)) return
   try {
     const d = await qcg('visits', 6000)
     if (d && d.ok) { visits.value = d; visitsOk.value = true }
-    else { visitsOk.value = false }
+    else { visitsOk.value = false; visits.value = null }
   } catch (e) { visitsOk.value = false } finally { end('visits') }
+  // visits 成功且有记录时不再拉 100 KB 的 DNS 查询日志；失败/没记录才回退
+  if (!usingVisits.value) loadActivity()
 }
 
 async function tick() {
+  if (document.hidden) return
   if (!begin('tick')) return
   try {
     const d = await qcg('metrics?t=' + Date.now(), 6000)
@@ -442,6 +454,7 @@ function watchdog() {
 }
 
 function onVisible() {
+  if (!isActive) return
   if (document.visibilityState !== 'visible') return
   resetLocks()
   loadSys(); loadExtras(); tick(); loadWan(); loadDevNames(); loadRemarks(); loadVisits()
@@ -457,16 +470,18 @@ const staleSec = computed(() => {
 function startTimers() {
   stopTimers()
   detectPhone()
+  isActive = true
   loadSys(); loadExtras(); tick(); loadWan(); loadDevNames(); loadRemarks()
   loadVisits()
-  metricsTimer = setInterval(tick, 1000)
-  extraTimer = setInterval(() => { loadExtras(); loadSys() }, 10000)
-  visitsTimer = setInterval(loadVisits, 5000)
-  wanTimer = setInterval(loadWan, 30000)
+  metricsTimer = setInterval(tick, 2000)
+  extraTimer = setInterval(() => { loadExtras(); loadSys() }, 15000)
+  visitsTimer = setInterval(loadVisits, 10000)
+  wanTimer = setInterval(loadWan, 60000)
   watchdogTimer = setInterval(watchdog, 1000)
 }
 
 function stopTimers() {
+  isActive = false
   clearInterval(metricsTimer); clearInterval(extraTimer); clearInterval(watchdogTimer); clearInterval(wanTimer); clearInterval(visitsTimer)
 }
 

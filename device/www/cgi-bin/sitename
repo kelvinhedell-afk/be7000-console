@@ -2,6 +2,7 @@
 # sitename CGI — 给「未归类网站/域名」提供真实网站名（网页 <title>），缓存 U 盘 panel/fav/<etld>.name，7 天有效
 # 用法: /cgi-bin/sitename?d=<域名>        只读缓存（命中输出 {"ok":true,"name":"..."}，未命中 {"ok":false}）
 #       /cgi-bin/sitename?d=<域名>&f=1    未命中时实时抓取网页 title 并写缓存（供 icon_auto.sh 预热用）
+#       /cgi-bin/sitename?list=a.com,b.com  批量只读缓存 {"ok":true,"names":{...}}（一次请求取整页）
 # 只接受合法 UTF-8 的 title（GBK 等页面宁可不给也不错乱码）；按 etld 主域缓存
 printf 'Access-Control-Allow-Origin: *\r\n'
 printf 'Content-Type: application/json; charset=utf-8\r\n'
@@ -14,6 +15,59 @@ failout() {
   printf 'Cache-Control: no-store\r\n\r\n{"ok":false}\n'
   exit 0
 }
+
+MON=/data/monitor
+FAVDIR=$MON/www/fav
+[ -d "$FAVDIR" ] || FAVDIR=/tmp/favdir
+mkdir -p "$FAVDIR" /tmp/fav_neg 2>/dev/null
+
+# 批量只读缓存：先于单域名校验处理（批量模式没有 d 参数）
+listq=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^list=//p' | head -1 | sed 's/%2[Cc]/,/g')
+if [ -n "$listq" ]; then
+  out=$(L="$listq" FAV="$FAVDIR" lua -e '
+local two = { ["com.cn"]=1,["net.cn"]=1,["org.cn"]=1,["gov.cn"]=1,["edu.cn"]=1,["ac.cn"]=1,
+  ["co.jp"]=1,["ne.jp"]=1,["or.jp"]=1,["co.kr"]=1,["or.kr"]=1,["co.uk"]=1,["org.uk"]=1,["ac.uk"]=1,
+  ["com.hk"]=1,["org.hk"]=1,["edu.hk"]=1,["com.tw"]=1,["org.tw"]=1,["com.au"]=1,["net.au"]=1,["org.au"]=1,
+  ["co.in"]=1,["co.nz"]=1,["com.sg"]=1,["com.my"]=1,["com.br"]=1,["com.mo"]=1,["com.vn"]=1 }
+local function etld(h)
+  local a, b, c = h:match("^([^%.]+)%.([^%.]+)%.([^%.]+)$")
+  if a and b and c then
+    local t = b .. "." .. c
+    if two[t] then return t end
+    return a .. "." .. t
+  end
+  return h:match("[^%.]+%.[^%.]+$") or h
+end
+local function esc(s)
+  return (s:gsub("\\", "\\\\"):gsub("\"", "\\\""):gsub("[%z\1-\31\127]", function(c) return string.format("\\u%04x", string.byte(c)) end))
+end
+local list = os.getenv("L") or ""
+local fav = os.getenv("FAV") or ""
+local out, seen = {}, {}
+local n = 0
+for h in list:gmatch("[^,]+") do
+  n = n + 1
+  if n > 300 then break end
+  h = h:lower():gsub("^%s+", ""):gsub("%s+$", "")
+  if h:match("^[a-z0-9][a-z0-9%.%-]*%.[a-z0-9%-]+$") and not h:find("%.%.") then
+    local e = etld(h:gsub("^www%.", ""))
+    if e ~= "" and not seen[e] then
+      seen[e] = 1
+      local f = io.open(fav .. "/" .. e .. ".name", "rb")
+      if f then
+        local s = f:read("*a") or ""
+        f:close()
+        s = s:gsub("[\r\n]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+        if s ~= "" then out[#out + 1] = "\"" .. esc(e) .. "\":\"" .. esc(s) .. "\"" end
+      end
+    end
+  end
+end
+io.write("{" .. table.concat(out, ",") .. "}")
+' 2>/dev/null)
+  printf 'Cache-Control: no-store\r\n\r\n{"ok":true,"names":%s}\n' "${out:-{}}"
+  exit 0
+fi
 
 d=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^d=//p' | head -1 | awk '{ gsub(/%[0-9a-fA-F][0-9a-fA-F]/, ""); gsub(/\+/, " "); printf "%s", tolower($0) }')
 d=$(printf '%s' "$d" | sed 's/^\*\.//; s/^www\.//; s/\.$//')
@@ -28,7 +82,6 @@ esac
 case "$d" in *.*) ;; *) notfound ;; esac
 case "$d" in *[!0-9.]*) ;; *) notfound ;; esac
 
-MON=/data/monitor
 etld=$(H="$d" lua -e '
 local h = os.getenv("H") or ""
 local two = { ["com.cn"]=1,["net.cn"]=1,["org.cn"]=1,["gov.cn"]=1,["edu.cn"]=1,["ac.cn"]=1,
@@ -50,9 +103,6 @@ case "$etld" in
   10.*|127.*|169.254.*|192.168.*|0.*|255.*) notfound ;;
 esac
 
-FAVDIR=$MON/www/fav
-[ -d "$FAVDIR" ] || FAVDIR=/tmp/favdir
-mkdir -p "$FAVDIR" /tmp/fav_neg 2>/dev/null
 namef="$FAVDIR/$etld.name"
 now=$(date +%s)
 

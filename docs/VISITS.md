@@ -349,3 +349,22 @@ Clash 挂掉时 `/visits` 返回 `{"ok":false,"err":"clash-unavailable","rows":[
 - 手机经常同时用 IPv4 和每几小时更换一次的 IPv6 隐私地址（如 `2408:...:a2cf:5d49`），连接/会话里两条都记却只有 IPv4 在「终端」页出现，导致「网站访问」的终端下拉比「终端」页多出幽灵 IPv6 终端、同一台手机被拆成两个终端。
 - `visit_collect.lua` 维护 `/data/monitor/visits/ip6map.tsv`（`ip6\terrip4\t上次时间`，有效 30 天）：tick 时从 `ip -6 neigh show` 的 `lladdr` + `/proc/net/arp` 学习「IPv6 → MAC 对应的 IPv4」；`visit_sites.lua` / `visit_sessions.lua` 在输出前统一映射 `ip6map.tsv`（包括已落盘的历史 IPv6 行，`byip` 不再出现 `2408:` 的终端）。邻居表里查不到 IPv6（表项过期/FAILED）时，把该 IPv6 手工加进 `ip6map.tsv` 一行的 `ip6`+IPv4+epoch 即可。
 - 规则添加 → 应用选项之前是 `apps.filter(...).slice(0, 200)` 只看前 200 个，且仅在 `apps` 为空时 `loadApps()` 一次；现在 `ruleAppList` 用全量 `apps`（支持按名称/分类/包名/域名搜索、默认前 300 个+「显示全部」按钮、`user_` 开头的用户新增/导入特征排最前），进入 tab 时强制 `loadApps()`，与特征库同源（特征库新增 APP 后切到规则添加即可见，无需重开页面）。
+
+## 11 首屏卡顿 / 切换卡顿优化（2026-12-30）
+
+**现象**：重新打开面板首屏数据要 5~8 秒才出来；切换左侧模块也卡。
+
+**根因（实测与代码审计）**
+1. 前端 `queue.js` 曾是全局**串行**队列：首屏 `sysinfo` / `clients` / `metrics` / `wan` / `devnames` / `remark` / `visits` / `conn` / `apps` / `activity` 全排队，单个 CGI 0.2~0.5 s，串起来 2 s+，叠加上路由器 CPU 忙时到 5~8 s；
+2. `api.js` 的 `systemInfo()` 不走队列，`App.vue` 每 5 s 轮询在**任何页面、后台标签页**都发；各页面 `setInterval` 离开页面不清理（Backup / Clash / Containers 等），切页后旧页面轮询叠加；
+3. 路由虽然用了 `import()`，但 `App.vue` 仍是静态 import 全部页面（首包大）；
+4. 行为管理 → 网站访问调 `sitename` 是 40 个并发小 CGI；favicon CGI 在前台等网络（最坏 10~30 s），把 uhttpd `-n 16` 的脚本槽占满，连累全站。
+
+**改动**
+- `queue.js` 改为并发 4（同 key 去重、超过 16 排队丢最新）→ 首屏请求并行；
+- `App.vue` 页面组件改 `defineAsyncComponent`（按路由分包）；`systemInfo` 轮询 5 s → 15 s 且 `document.hidden` 时跳过；
+- `Overview.vue` 首屏不再拉 activity（DNS 日志 ~100 KB），有 `/cgi-bin/visits` 数据时只走 visits；`metrics` 2 s、`visits` 5 s，`document.hidden` 暂停；
+- 各页面定时器在 `onDeactivated` / `onUnmounted` 清理，`document.hidden` 时不轮询；`Backup.vue` 离开即停轮询；
+- `fav` CGI 不再前台等网络：拉起后台抓取（`FAV_BG=1`）后立即返回 404，下次访问命中缓存；curl 超时缩短到 `-m 2/3`；
+- `sitename` 新增批量只读接口 `?list=a.com,b.com`（一次请求取回整页网站名，≤300 个）；
+- 实测（headless Chrome，1440×1000，内网）：概览首屏 **204 ms** 出全量数据（原 ~1 s），13 个页面切换无 JS 错误；整轮请求数 125 → 82。

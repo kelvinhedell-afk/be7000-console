@@ -718,6 +718,7 @@ function pickSessDay(day) {
 function startSessTimer() {
   stopSessTimer()
   sessTimer = setInterval(() => {
+    if (!behActive || document.hidden) return
     const d = devDetail.value
     if (!d || !d.row) return
     const today = sessDays.value[sessDays.value.length - 1] || ''
@@ -1009,7 +1010,7 @@ async function startIconFix() {
 let iconFixTimer = null
 onMounted(() => {
   iconFixTimer = setInterval(() => {
-    if (tab.value !== 'apps') return
+    if (!behActive || document.hidden || tab.value !== 'apps') return
     if (iconStatus.value && iconStatus.value.fixRunning) loadIconStatus().then(() => loadApps())
     else loadIconStatus()
   }, 6000)
@@ -1091,12 +1092,12 @@ async function loadSiteTitles() {
   if (!need.length) return
   siteTitleBusy = true
   try {
-    for (const e of need.slice(0, 40)) {
-      try {
-        const r = await qcg('/sitename?d=' + encodeURIComponent(e), 8000)
-        if (r && r.ok && r.name) siteTitles.value = { ...siteTitles.value, [e]: String(r.name) }
-      } catch (err) { }
-    }
+    // 一次批量请求（≤200 个 etld），替代几十个并发小 CGI：省 uhttpd 槽位与路由器 CPU
+    const batch = need.slice(0, 200)
+    try {
+      const r = await qcg('/sitename?list=' + encodeURIComponent(batch.join(',')), 8000)
+      if (r && r.ok && r.names) siteTitles.value = { ...siteTitles.value, ...r.names }
+    } catch (err) { }
   } finally {
     siteTitleBusy = false
   }
@@ -1572,29 +1573,36 @@ function pad(n) { return String(n).padStart(2, '0') }
 
 function startTimers() {
   stopTimers()
+  behActive = true
   loadClients(); loadMetrics(); loadDevNames(); loadRemarks()
   if (tab.value === 'board') loadBoardExtra()
   if (tab.value === 'devices') loadQos()
   if (tab.value === 'sites') loadSites()
-  timer = setInterval(() => { if (tab.value === 'board') loadMetrics() }, 1000)
+  timer = setInterval(() => { if (!document.hidden && tab.value === 'board') loadMetrics() }, 2000)
   timers.push(timer)
-  timers.push(setInterval(() => { if (tab.value === 'board') loadBoardExtra() }, 10000))
-  timers.push(setInterval(loadDevNames, 300000))
+  timers.push(setInterval(() => { if (!document.hidden && tab.value === 'board') loadBoardExtra() }, 15000))
+  timers.push(setInterval(() => { if (!document.hidden) loadDevNames() }, 300000))
+  let tick5 = 0
   timers.push(setInterval(() => {
-    if (tab.value === 'board' || tab.value === 'devices' || tab.value === 'rules' || tab.value === 'audit' || tab.value === 'sites') loadClients()
+    if (document.hidden) return
+    tick5 += 1
     if (tab.value === 'devices') loadQos()
+    if (tab.value === 'devices') loadClients()
+    else if (tab.value === 'board' || tab.value === 'rules' || tab.value === 'audit' || tab.value === 'sites') { if (tick5 % 2 === 0) loadClients() }
   }, 5000))
-  timers.push(setInterval(() => { if (tab.value === 'devices') loadDeviceApps() }, 60000))
-  timers.push(setInterval(() => { if (tab.value === 'sites') loadSites() }, 30000))
+  timers.push(setInterval(() => { if (!document.hidden && tab.value === 'devices') loadDeviceApps() }, 60000))
+  timers.push(setInterval(() => { if (!document.hidden && tab.value === 'sites') loadSites() }, 60000))
 }
 
 function stopTimers() {
+  behActive = false
   for (const t of timers) clearInterval(t)
   timers.length = 0
   if (timer) { clearInterval(timer); timer = null }
 }
 
 function onVisible() {
+  if (!behActive) return
   if (document.visibilityState !== 'visible') return
   resetLocks()
   loadClients(); loadMetrics()
@@ -1618,6 +1626,7 @@ onUnmounted(() => {
   sessSeq++
   document.removeEventListener('visibilitychange', onVisible)
 })
+let behActive = false
 
 watch([fIp, fQ, fStatus], () => { auditPage.value = 1 })
 // 终端列表刷新后同步弹窗里的终端对象（断网/限速状态跟着最新数据走）
@@ -1631,6 +1640,7 @@ watch(clients, () => {
 watch(tab, v => {
   // 离开看板后丢掉排队的 metrics，别让 1 秒轮询把后面的大 CGI 挤超时
   if (v !== 'board') dropPending(k => k.indexOf('/metrics') === 0)
+  if (v === 'board') { loadMetrics(); loadBoardExtra(); loadClients() }
   if (v === 'audit' && !rows.value.length) loadAudit()
   if (v === 'flow') { if (!flow.value) loadFlow(); if (!wan.value) loadWan() }
   if (v === 'devices') {

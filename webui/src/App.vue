@@ -1,16 +1,17 @@
 <script setup>
-import { ref, onMounted, onUnmounted, computed, watch } from 'vue'
+import { ref, onMounted, onUnmounted, computed, watch, defineAsyncComponent } from 'vue'
 import { api, state, setToken } from './api'
 import Overview from './pages/Overview.vue'
-import Containers from './pages/Containers.vue'
-import Images from './pages/Images.vue'
-import Volumes from './pages/Volumes.vue'
-import Networks from './pages/Networks.vue'
-import Settings from './pages/Settings.vue'
-import Clash from './pages/Clash.vue'
-import Tools from './pages/Tools.vue'
-import Behavior from './pages/Behavior.vue'
-import Compose from './pages/Compose.vue'
+// 首屏只加载概览；其余页面按需懒加载（代码分包，首开 JS 更小、解析更快）
+const Containers = defineAsyncComponent(() => import('./pages/Containers.vue'))
+const Images = defineAsyncComponent(() => import('./pages/Images.vue'))
+const Volumes = defineAsyncComponent(() => import('./pages/Volumes.vue'))
+const Networks = defineAsyncComponent(() => import('./pages/Networks.vue'))
+const Settings = defineAsyncComponent(() => import('./pages/Settings.vue'))
+const Clash = defineAsyncComponent(() => import('./pages/Clash.vue'))
+const Tools = defineAsyncComponent(() => import('./pages/Tools.vue'))
+const Behavior = defineAsyncComponent(() => import('./pages/Behavior.vue'))
+const Compose = defineAsyncComponent(() => import('./pages/Compose.vue'))
 
 const KNOWN = ['overview','containers','images','volumes','networks','behavior','compose','clash','tools','settings']
 const initial = (location.hash.replace(/^#\/?/, '').split('/')[0] || 'overview')
@@ -110,7 +111,7 @@ onMounted(() => {
   window.addEventListener('resize', detectPhone)
   window.addEventListener('orientationchange', detectPhone)
   if (state.token) loadSys()
-  pingTimer = setInterval(() => { nowTick.value = Date.now(); if (state.token) loadSys() }, 5000)
+  pingTimer = setInterval(() => { nowTick.value = Date.now(); if (state.token && !document.hidden) loadSys() }, 15000)
 })
 
 let pingTimer = null

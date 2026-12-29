@@ -4,7 +4,11 @@
 # 取主域 etld 优先：子域先复用主域缓存，未命中再抓主域 favicon（避免子域逐个超时）
 printf 'Access-Control-Allow-Origin: *\r\n'
 
-d=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^d=//p' | head -1 | awk '{ gsub(/%[0-9a-fA-F][0-9a-fA-F]/, ""); gsub(/\+/, " "); printf "%s", tolower($0) }')
+if [ "${FAV_BG:-0}" = "1" ]; then
+  d="$D"
+else
+  d=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^d=//p' | head -1 | awk '{ gsub(/%[0-9a-fA-F][0-9a-fA-F]/, ""); gsub(/\+/, " "); printf "%s", tolower($0) }')
+fi
 d=$(printf '%s' "$d" | sed 's/^\*\.//; s/^www\.//; s/\.$//')
 
 notfound() {
@@ -107,8 +111,9 @@ neg_fresh() { [ -f "$1" ] && [ $((now - $(date -r "$1" +%s 2>/dev/null || echo 0
 # 同域名并发合并锁（避免 10 个并发请求同时去 curl 上游）；残留 >30s 锁自动回收
 LDIR="/tmp/.favlk_$d"
 got_lock=0
+[ "${FAV_BG:-0}" = "1" ] && got_lock=1
 i=0
-while [ $i -lt 3 ]; do
+while [ "$got_lock" -ne 1 ] && [ $i -lt 3 ]; do
   if mkdir "$LDIR" 2>/dev/null; then got_lock=1; break; fi
   lmt=$(date -r "$LDIR" +%s 2>/dev/null || echo 0)
   if [ "$lmt" -gt 0 ] && [ $((now - lmt)) -gt 30 ]; then rmdir "$LDIR" 2>/dev/null || true; continue; fi
@@ -131,9 +136,9 @@ try_url() {
   u="$1"; px="$2"; sz="$(wc -c < /dev/null 2>/dev/null)"; sz=40
   rm -f "$tmp"
   if [ -n "$px" ]; then
-    curl $px -k -fsSL -m 3 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0" -o "$tmp" "$u" </dev/null 2>/dev/null || true
+    curl $px -k -fsSL -m 2 --connect-timeout 2 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0" -o "$tmp" "$u" </dev/null 2>/dev/null || true
   else
-    curl -k -fsSL -m 3 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0" -o "$tmp" "$u" </dev/null 2>/dev/null || true
+    curl -k -fsSL -m 2 --connect-timeout 2 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0" -o "$tmp" "$u" </dev/null 2>/dev/null || true
   fi
   [ -s "$tmp" ] || { rm -f "$tmp"; return 1; }
   k=$(lua "$LUA" imgcheck "$tmp" "$sz" 2>/dev/null) || { rm -f "$tmp"; return 1; }
@@ -163,12 +168,12 @@ fetch_domain() {
   # ② 首页 HTML 解析 link rel=icon / apple-touch-icon（直链 + 代理各试一次）
   for cpx in "" "$PX"; do
     rm -f "$tmp.html"
-    page_out=$(curl $cpx -k -sL -m 4 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" -w '\n%{url_effective}' "https://$fd/" </dev/null 2>/dev/null)
+    page_out=$(curl $cpx -k -sL -m 3 --connect-timeout 2 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" -w '\n%{url_effective}' "https://$fd/" </dev/null 2>/dev/null)
     if [ -n "$page_out" ]; then
       base_url=$(printf '%s' "$page_out" | tail -1)
       case "$base_url" in http://*|https://*) ;; *) base_url="https://$fd/" ;; esac
       printf '%s' "$page_out" > "$tmp.html"
-      links=$(lua "$MON/siteicon.lua" "$tmp.html" "$base_url" 2>/dev/null | head -n 4)
+      links=$(lua "$MON/siteicon.lua" "$tmp.html" "$base_url" 2>/dev/null | head -n 3)
       rm -f "$tmp.html"
       for lu in $links; do
         lu=$(printf '%s' "$lu" | tr -d " \r\n\t\"'<>")
@@ -228,9 +233,32 @@ fetch_and_save() {
 }
 
 fetch_failed=0
-if [ "$got_lock" = "1" ]; then
+if [ "${FAV_BG:-0}" = "1" ]; then
+  # 后台抓取模式：真正去抓、写缓存，最后释放锁
   fetch_and_save || fetch_failed=1
   rmdir "$LDIR" 2>/dev/null
+  exit 0
+fi
+if [ "$got_lock" = "1" ]; then
+  # 前台请求不等待网络抓取（慢上游会占死 uhttpd 脚本槽位，连累整个面板卡顿）：
+  # 拉起后台抓取进程后立即返回 404，前端先画首字圆标；下次访问即命中缓存
+  # 同时在抓的域名 ≤ 4 个，避免一页 10+ 个未缓存域名同时狂抓打爆路由器
+  n_bg=0
+  for lk in /tmp/.favlk_*; do
+    [ -d "$lk" ] || continue
+    lm=$(date -r "$lk" +%s 2>/dev/null || echo 0)
+    [ $((now - lm)) -lt 60 ] && n_bg=$((n_bg + 1))
+  done
+  if [ "$n_bg" -gt 4 ]; then
+    rmdir "$LDIR" 2>/dev/null
+    printf 'Status: 404 Not Found\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n{"ok":false,"busy":2}\n'
+    exit 0
+  fi
+  SELF=$(readlink -f "$0" 2>/dev/null)
+  [ -x "$SELF" ] || SELF=/data/monitor/www/cgi-bin/fav
+  ( FAV_BG=1 D="$d" /bin/sh "$SELF" </dev/null >/dev/null 2>&1 & ) 2>/dev/null
+  printf 'Status: 404 Not Found\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n{"ok":false,"pending":1}\n'
+  exit 0
 else
   [ -s "$cachef" ] && [ -s "$ctf" ] || fetch_failed=2
 fi

@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onActivated } from 'vue'
+import { ref, computed, onMounted, onActivated, onDeactivated, onUnmounted } from 'vue'
 
 import { CGI_BASE as CGI, cgiFetch, cgiJson, cgiToken, withToken } from '../../cgi'
 
@@ -105,6 +105,7 @@ async function trigger() {
     let n = 0
     if (pollTimer) clearInterval(pollTimer)
     pollTimer = setInterval(async () => {
+      if (document.hidden) return
       n += 1
       try {
         const s = await call('/backup?action=status')
@@ -419,6 +420,8 @@ function verifyText(v) {
 
 onMounted(loadAll)
 onActivated(loadAll)
+onDeactivated(() => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null } })
+onUnmounted(() => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null } })
 </script>
 
 <template>
