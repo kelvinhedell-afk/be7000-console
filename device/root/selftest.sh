@@ -220,7 +220,7 @@ probe 行为 devnames     P2 '/cgi-bin/devnames' 'devices'
 probe 行为 remark       P3 '/cgi-bin/remark?action=list' 'remarks'
 probe Compose list      P1 '/cgi-bin/compose?action=list' ''
 probe 工具 links        P2 '/cgi-bin/links?action=get' 'links'
-probe 工具 appsearch    P3 '/cgi-bin/appsearch?action=search&src=yyb&list=hot' 'items'
+probe 工具 appsearch    P3 '/cgi-bin/appsearch?action=search&src=yyb&list=top' 'items'
 
 # 特征库数据卫生自检（本地检查，不请求外网）：分类必须在合法集合内、无残留推广采集垃圾 id、无坏 cron 污染
 lib_chk=$(awk -F'|' '
