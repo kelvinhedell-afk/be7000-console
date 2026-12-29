@@ -450,6 +450,8 @@ microsoft|suffix|msn.com|60
 # 2026-12-30 修复「常用 APP」误报王者荣耀：tencent.com 是全公司域（NTP/推送/云镜像/云控制台都命中），
 # 已从 honor_of_kings/peace_elite/pubg 的 domains 移除；游戏自有域名 pvp.qq.com 必须显式压过 QQ 的 qq.com(40)
 honor_of_kings|suffix|pvp.qq.com|100
+# 和平精英官网实测为 gp.qq.com（标题「和平精英官方网站-腾讯游戏」）；原表只有国际服域名 pubgmobile.com，去掉 tencent.com 后会漏判
+peace_elite|suffix|gp.qq.com|100
 @bg|ntp.tencent.com
 @bg|tpns.tencent.com
 @bg|mirrors.cloud.tencent.com
