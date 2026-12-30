@@ -47,7 +47,7 @@ Clash /connections (host, sniffHost, destinationIP, bytes) + conntrack (src, spo
   ③ 后台噪声分流 lm.is_bg：
      - ctx.bg 后缀优先判断（不能被 apple.com 之类宽规则抢走 push.apple.com）
      - 无 '.' 的裸主机名（mDNS/NetBIOS 广播如 home）直接算后台
-     - 命中的字节计入 bgRows / bgBytes，概览底部显示「后台流量 X（心跳/联网探测/遥测，已单独统计）」
+- 命中的字节计入 bgRows / bgBytes，概览底部显示「后台流量 X（推送保活 / 自动更新 / 时间同步 / 联网检测 / 证书校验 / 统计上报等系统自动流量，已单独统计）」
   ④ 业务归属 aid = lm.match_host(ctx, host)（最长后缀 + 最高优先级 + drop 排除）
   ⑤ 滑动窗口（默认 600 秒）合并 agg_ct.tsv：旧记录重过一遍 is_bg，规则一改立即生效，不会把误判留满 10 分钟
 ```
@@ -434,7 +434,8 @@ AdGuard 每次 querylog 请求固定约 15 jiffies（~0.15 s 单核，limit=1 �
 
 ## 16 「正在访问」脚注：后台流量 / 纯 IP 未识别流量（2026-12-31）
 
-- 概览「正在访问」下方有两条脚注：`后台流量 X（心跳 / 联网探测 / 遥测，已单独统计）`（= `visits` 的 `bgRows` / `bgBytes`，域名命中 `@bg`）与 `纯 IP 未识别流量 X（无 DNS/域名记录，未强行归类）`（= `visits` 的 `unknown` 数组 `[srcIP, bytes]`：Clash / conntrack 里 host 为空、DNS 反查查不到、CIDR 规则也匹配不到的连接）。**两者都不是 Top8 的「未归属（路由器/其他）」**——那个是 `WAN 今日总量 − 终端今日合计`，跟域名归属无关。
+- 概览「正在访问」下方有两条脚注：`后台流量 X（推送保活 / 自动更新 / 时间同步 / 联网检测 / 证书校验 / 统计上报等系统自动流量，已单独统计）`（= `visits` 的 `bgRows` / `bgBytes`，域名命中 `@bg`）与 `纯 IP 未识别流量 X（无 DNS/域名记录，未强行归类）`（= `visits` 的 `unknown` 数组 `[srcIP, bytes]`：Clash / conntrack 里 host 为空、DNS 反查查不到、CIDR 规则也匹配不到的连接）。**两者都不是 Top8 的「未归属（路由器/其他）」**——那个是 `WAN 今日总量 − 终端今日合计`，跟域名归属无关。
+- 措辞更正（2026-12-31）：旧文案写「心跳 / 联网探测 / 遥测」是拟人化说法，既不像路由器面板的口径也没说清来源（这些是**终端和路由自身**自动发出的流量，不是某个用户在上网）。按 02:14 实测的 `bg` 域名构成改写为：推送与在线保活（`client.wns.windows.com` 82 次、`mtalk.google.com` 26、`hb.zhenyunpan.com` 211、`account.fnnas.com`/`aps.fnnas.com` 20、`api.miwifi.com` 150）、自动更新/镜像（`mirrors.cloud.tencent.com` 662、`bag.itunes.apple.com` 18）、时间同步（`pool.ntp.org` 及子域约 100、`time.apple.com` 8）、联网状态检测（`clients2.google.com` 13）、证书校验（`ocsp2.apple.com` 15）、公网 IP 查询（`6.ipw.cn` 228、`v6.ident.me` 114、`ipv6.icanhazip.com` 114、`api6.ipify.org` 114）、统计上报（`galileotelemetry.tencent.com` 120、`apd-pcdnwx*.teg.tencent-cloud.net` 32）。判定规则（`@bg` + `DEFAULT_BG` + `BG_RE`）没有改，只改显示文案。
 - 旧口径的 bug：`agg_ct.tsv` / `bg_ct.tsv` 的窗口只按「最后活跃时间」过期——某个（终端, 域名/未识别）只要一直有流量，字节就无限累加，标签写着「近 10 分钟」实际是「自该桶第一次出现以来的累计」。实测 12-31 凌晨 .194 / .238 / .94 三个 `-unknown-` 桶从开机起攒到 4.35 GB（大于当天 WAN 3.4 GB）。
 - 修法：按分钟分桶。`agg_ct.tsv` 格式 `src \t hk \t total \t last \t n \t m1:b1,m2:b2,...`，`bg_ct.tsv` 为 `src \t total \t last \t m1:b1,...`；每轮新增字节记入当前分钟桶（`floor(now/60)*60`），丢掉落出 `WIN` 的桶后重算 total；旧格式（无桶列）读入时整笔归到最后活跃分钟，最多再保留 `WIN` 秒。规则重判（域名 → `@bg`）时桶一起搬到后台桶。
 - 已清设备上 `/tmp/visits/agg_ct.tsv`、`bg_ct.tsv` 的放大状态；实测 unknown 从 4.35 GB 回落到 22 MB，之后随真实流量增长。`/tmp/visits/out.json` 仍受 `.lua.lock` 60 s TTL 节流（cron 每分钟刷一次），页面每 5 秒轮询多数拿到的就是最近一次缓存。

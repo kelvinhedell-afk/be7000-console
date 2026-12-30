@@ -328,7 +328,7 @@ token 抄错，或复制时带了空格。`notify.conf` 里 `TOKEN=` 后面直�
 
 ### 「活跃域名」里全是 ipw.cn / icanhazip / api.miwifi.com
 
-家里有设备在跑 IPv6 DDNS 探测或联网检测，几百次心跳把真实访问挤掉了。现在这些域名被 `isBackground()` 识别并折叠成一行「另有后台流量 x MB（已隐藏）」。如果还有新的噪声域名，往 `device/root/app_domains.tsv` 加一行 `@bg|域名`，并同步在 `webui/src/apps.js` 的 `BG` 数组里加上同名后缀（`libmatch.lua` 也会自动读取 `@bg`）。
+家里有设备在跑 IPv6 DDNS 查询（检查公网 IP）或联网状态检测，几百次重复查询把真实访问挤掉了。现在这些域名被 `isBackground()` 识别并折叠成一行「另有系统自动流量 x MB（已隐藏）」。如果还有新的自动流量域名，往 `device/root/app_domains.tsv` 加一行 `@bg|域名`，并同步在 `webui/src/apps.js` 的 `BG` 数组里加上同名后缀（`libmatch.lua` 也会自动读取 `@bg`）。
 
 ### 状态条永远停在「数据加载中…」
 

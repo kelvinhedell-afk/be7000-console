@@ -649,7 +649,7 @@ onUnmounted(() => {
           <div v-if="!visiting.length" class="text-[12px] text-faint">最近 10 分钟没有用户访问</div>
         </div>
         <div v-if="usingVisits && (visitAgg.bgBytes || unidentBytes)" class="mt-2 text-[11px] text-faint">
-          <span v-if="visitAgg.bgBytes">后台流量 {{ fmtBytes(visitAgg.bgBytes) }}（心跳 / 联网探测 / 遥测，已单独统计）</span>
+          <span v-if="visitAgg.bgBytes" title="设备自动发出的系统流量：推送与在线保活、系统/应用自动更新、时间同步（NTP）、联网状态检测、证书状态校验（OCSP/CRL）、公网 IP 查询、统计上报等。这类流量不归入应用访问排行，单独统计。">后台流量 {{ fmtBytes(visitAgg.bgBytes) }}（推送保活 / 自动更新 / 时间同步 / 联网检测 / 证书校验 / 统计上报等系统自动流量，已单独统计）</span>
           <span v-if="unidentBytes">{{ visitAgg.bgBytes ? ' · ' : '' }}纯 IP 未识别流量 {{ fmtBytes(unidentBytes) }}（无 DNS/域名记录，未强行归类）</span>
         </div>
         </div>

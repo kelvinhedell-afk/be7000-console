@@ -19,7 +19,7 @@ const auditUpdated = ref(0)
 const auditAppliedIp = ref('')
 const auditAppliedQ = ref('')
 let auditBusy = false
-const hideBg = ref(true) // 上网记录默认隐藏后台探测（系统心跳/DDNS/IP 探测）
+const hideBg = ref(true) // 上网记录默认隐藏系统自动流量（推送保活 / 自动更新 / 时间同步 / 证书校验 / 公网 IP 查询 / 统计上报等）
 const flow = ref(null)
 const policies = ref([])
 const apps = ref([])
@@ -1849,7 +1849,7 @@ const auditPages = computed(() => Math.max(1, Math.ceil(filtered.value.length / 
 const pagedAudit = computed(() => filtered.value.slice((auditPage.value - 1) * pageSize.value, auditPage.value * pageSize.value))
 
 const filtered = computed(() => rows.value.filter(e => {
-  // 后台探测类域名（ipw.cn / icanhazip / ident.me / miwifi / fnnas ...）对用户没有意义，默认折叠
+// 系统自动流量类域名（ipw.cn / icanhazip / ident.me / miwifi / fnnas ...）不是用户在访问，默认折叠
   if (hideBg.value && isBackground(e.question && e.question.name)) return false
   const blk = isBlocked(e)
   if (fStatus.value === 'blocked' && !blk) return false
@@ -2700,9 +2700,9 @@ watch(tab, v => {
         <button class="btn" :class="auditAuto ? 'text-ok' : ''" :title="auditAuto ? '每 5 秒自动拉取新增记录（仅本页可见时）' : '点此恢复实时刷新'" @click="toggleAuditAuto">{{ auditAuto ? '实时刷新：开' : '实时刷新：关' }}</button>
         <span v-if="auditUpdatedText" class="text-[11px] text-faint">更新于 {{ auditUpdatedText }}</span>
         <button class="btn" :class="hideBg ? '' : 'text-signal'" @click="hideBg = !hideBg">
-          {{ hideBg ? '已隐藏后台探测' : '显示后台探测' }}
+          {{ hideBg ? '已隐藏系统自动流量' : '显示系统自动流量' }}
         </button>
-        <span class="text-[12px] text-faint">共 {{ filtered.length }} 条<template v-if="hideBg">（另有 {{ rows.length - filtered.length }} 条后台探测已隐藏）</template></span>
+        <span class="text-[12px] text-faint">共 {{ filtered.length }} 条<template v-if="hideBg">（另有 {{ rows.length - filtered.length }} 条系统自动流量已隐藏）</template></span>
       </div>
       <div class="card overflow-hidden">
         <table class="w-full">
@@ -2714,7 +2714,7 @@ watch(tab, v => {
               <td class="td">{{ e.question && e.question.name }}</td>
               <td class="td text-muted">
                 <template v-if="domainAppName(e.question && e.question.name)">{{ domainAppName(e.question && e.question.name) }}</template>
-                <span v-else-if="isBackground(e.question && e.question.name)" class="text-faint">后台探测</span>
+                <span v-else-if="isBackground(e.question && e.question.name)" class="text-faint">系统自动流量</span>
                 <span v-else>—</span>
               </td>
               <td class="td">

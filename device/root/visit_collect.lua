@@ -453,7 +453,7 @@ local cprev = {}      -- id -> totalBytes (上次快照)
 local clashLive = 0
 local clashOk = 0
 local addAgg = {}     -- key = srcIP \t host -> { bytes, last, n }
-local addBg = {}      -- srcIP -> { src, bytes, last }（后台心跳/遥测/证书检查流量单独累计，不进前台访问榜）
+local addBg = {}      -- srcIP -> { src, bytes, last }（系统自动流量：推送保活/自动更新/时间同步/证书校验/统计上报等，单独累计，不进前台访问榜）
 
 local function addBgBytes(src, b)
   if not src or not b or b <= 0 then return end
@@ -691,7 +691,7 @@ do
         end
       end
     end
-    -- 本轮活跃会话（只看前景真实域名，后台心跳域名不算）
+    -- 本轮活跃会话（只看前景真实域名，系统自动流量域名不算）
     local seen = {}
     for k, e in pairs(addAgg) do
       if e.host and e.host ~= '' and not e.unk and (now - e.last) <= WIN

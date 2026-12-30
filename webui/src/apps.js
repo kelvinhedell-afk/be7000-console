@@ -7,7 +7,7 @@
 //   glob   : spec = 50000 + 非星号字符数
 // 同分按 appId 字典序小者胜。被 drop 规则屏蔽的「应用+域名」组合永不归到该应用。
 
-// 后台心跳、探测、更新、推送类域名：不是用户在"访问"，不进正在访问榜单
+// 系统自动流量类域名（推送与在线保活、自动更新、时间同步、联网状态检测、证书校验、统计上报、公网 IP 查询等）：不是用户在"访问"，不进正在访问榜单
 const BG = [
   'msftconnecttest.com', 'msftncsi.com', 'wns.windows.com',
   'ipw.cn', 'icanhazip.com', 'ipify.org', 'ident.me', 'ipinfo.io', 'ip.sb',

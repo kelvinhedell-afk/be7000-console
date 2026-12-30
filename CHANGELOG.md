@@ -11,6 +11,14 @@
 
 （下一次改动写在这里，发版时移入对应版本段。）
 
+## [1.1.7] - 2026-12-31
+
+### 修复
+
+- **概览「正在访问」脚注的措辞不准确**：旧文案写「后台流量 X（心跳 / 联网探测 / 遥测，已单独统计）」——「心跳 / 遥测」是拟人化说法，也没说清这些流量是谁发出的。按实测（12-31 02:14 的 `@bg` 查询构成：`mirrors.cloud.tencent.com` 662 次、`6.ipw.cn` 228、`hb.zhenyunpan.com` 211、`api.miwifi.com` 150、`galileotelemetry.tencent.com` 120、`client.wns.windows.com` 82、`mtalk.google.com` 26、`pool.ntp.org` 约 100、`bag.itunes.apple.com` 18、`ocsp2.apple.com` 15、`time.apple.com` 8、`clients2.google.com` 13、`account.fnnas.com`/`aps.fnnas.com` 20、`apd-pcdnwx*.teg.tencent-cloud.net` 32）改写为「推送保活 / 自动更新 / 时间同步 / 联网检测 / 证书校验 / 统计上报等**系统自动流量**」，并加 `title` 提示说明这是终端和路由自身在无人操作时自动发出的系统流量、不归入应用访问排行。判定规则（`@bg` + `DEFAULT_BG` + `BG_RE`）不变，只改显示文案。
+- 行为管理 → 上网记录里的同类文案同步改：开关「已隐藏系统自动流量 / 显示系统自动流量」、计数「另有 N 条系统自动流量已隐藏」、应用列标记「系统自动流量」。
+- `README.md`、`docs/VISITS.md` §16、`docs/TROUBLESHOOTING.md` 的相关描述同步更正；`docs/VISITS.md` §16 补记实测构成。
+
 ## [1.1.6] - 2026-12-31
 
 ### 修复
