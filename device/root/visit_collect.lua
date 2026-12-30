@@ -288,6 +288,37 @@ local WIN = tonumber(mode) or 600
 if WIN < 60 then WIN = 60 elseif WIN > 3600 then WIN = 3600 end
 local now = os.time()
 
+-- 滑动窗口分桶：字节按分钟累计进桶，超窗的桶丢弃。
+-- 旧实现只按「最后活跃时间」过期：只要连接一直有流量，bytes 就永远累加（一个连接能攒到 GB 级），
+-- 「近 10 分钟」的数字实际是「自会话开始以来的累计」。见 docs/VISITS.md §16。
+local function bAdd(b, t, v)
+  if not b or not v or v <= 0 then return end
+  local m = math.floor(t / 60) * 60
+  b[m] = (b[m] or 0) + v
+end
+local function bSum(b, t)
+  local cut = t - WIN
+  local s = 0
+  for m, v in pairs(b) do
+    if m + 60 <= cut then b[m] = nil else s = s + v end
+  end
+  return s
+end
+local function bStr(b)
+  local ks = {}
+  for m in pairs(b) do ks[#ks + 1] = m end
+  table.sort(ks)
+  local out = {}
+  for _, m in ipairs(ks) do out[#out + 1] = m .. ':' .. math.floor(b[m]) end
+  return table.concat(out, ',')
+end
+local function bParse(s)
+  local b = {}
+  if not s or s == '' then return b end
+  for m, v in s:gmatch('(%d+):(%d+)') do b[tonumber(m)] = tonumber(v) or 0 end
+  return b
+end
+
 -- 单实例锁：cron 的 visit_auto.sh 与 CGI（visits/sessions）可能同时触发 collect，后到者直接退出
 os.execute('mkdir -p "' .. D .. '" 2>/dev/null')
 local luaLock = D .. '/.lua.lock'
@@ -748,10 +779,12 @@ local agg = {}
 local oldAgg = readFile(D .. '/agg_ct.tsv')
 if oldAgg then
   for line in oldAgg:gmatch('[^\n]+') do
-    local src, hk, b, l, n = line:match('^([^\t]+)\t([^\t]+)\t(%d+)\t(%d+)\t(%d+)$')
+    local src, hk, b, l, n, bs = line:match('^([^\t]+)\t([^\t]+)\t(%d+)\t(%d+)\t(%d+)\t?(.*)$')
     if src and hk and b and l and n and (now - tonumber(l)) <= WIN then
       local host = (hk == '-unknown-') and '' or hk
-      agg[src .. '\t' .. hk] = { src = src, host = host, bytes = tonumber(b), last = tonumber(l), n = tonumber(n), aid = '' }
+      local buckets = bParse(bs)
+      if next(buckets) == nil then bAdd(buckets, tonumber(l), tonumber(b)) end -- 旧格式：整笔归到最后活跃分钟，最多再留 WIN 秒自然过期
+      agg[src .. '\t' .. hk] = { src = src, host = host, bytes = 0, last = tonumber(l), n = tonumber(n), aid = '', buckets = buckets }
     end
   end
 end
@@ -760,47 +793,65 @@ for k, e in pairs(addAgg) do
     local hk = (e.host == '' or e.unk) and '-unknown-' or e.host
     local key = e.src .. '\t' .. hk
     local g = agg[key]
-    if not g then g = { src = e.src, host = e.host, bytes = 0, last = e.last, n = 0, aid = e.aid or '' }; agg[key] = g end
+    if not g then g = { src = e.src, host = e.host, bytes = 0, last = e.last, n = 0, aid = e.aid or '', buckets = {} }; agg[key] = g end
     if e.aid and (not g.aid or g.aid == '') then g.aid = e.aid end
-    g.bytes = g.bytes + e.bytes
+    bAdd(g.buckets, now, e.bytes)
     if e.last > g.last then g.last = e.last end
     g.n = g.n + (e.n or 0)
   end
+end
+-- 收口：按滑动窗口重算字节，窗口内 0 字节或已失活的项删掉
+for k, g in pairs(agg) do
+  g.bytes = bSum(g.buckets, now)
+  if g.bytes <= 0 or (now - g.last) > WIN then agg[k] = nil end
 end
 
 local persist = {}
 for k, g in pairs(agg) do
   if (now - g.last) <= WIN then
     local hk = (g.host == '') and '-unknown-' or g.host
-    persist[#persist + 1] = g.src .. '\t' .. hk .. '\t' .. math.floor(g.bytes) .. '\t' .. g.last .. '\t' .. math.floor(g.n or 0)
+    persist[#persist + 1] = g.src .. '\t' .. hk .. '\t' .. math.floor(g.bytes) .. '\t' .. g.last .. '\t' .. math.floor(g.n or 0) .. '\t' .. bStr(g.buckets)
   end
 end
 writeAtomic(D .. '/agg_ct.tsv', table.concat(persist, '\n') .. '\n')
 
--- 后台流量窗口累加器（与 addBg 合并并按 WIN 过期）
+-- 后台流量窗口累加器（分桶滑动窗口，同 agg）
 local bgAgg = {}
 local oldBg = readFile(D .. '/bg_ct.tsv')
 if oldBg then
   for line in oldBg:gmatch('[^\n]+') do
-    local src, b, l = line:match('^([^\t]+)\t(%d+)\t(%d+)$')
+    local src, b, l, bs = line:match('^([^\t]+)\t(%d+)\t(%d+)\t?(.*)$')
     if src and b and l and (now - tonumber(l)) <= WIN then
-      bgAgg[src] = { src = src, bytes = tonumber(b), last = tonumber(l) }
+      local buckets = bParse(bs)
+      if next(buckets) == nil then bAdd(buckets, tonumber(l), tonumber(b)) end
+      bgAgg[src] = { src = src, bytes = 0, last = tonumber(l), buckets = buckets }
     end
   end
 end
 for k, e in pairs(addBg) do
   local g = bgAgg[k]
-  if not g then g = { src = e.src, bytes = 0, last = e.last }; bgAgg[k] = g end
-  g.bytes = g.bytes + e.bytes
+  if not g then g = { src = e.src, bytes = 0, last = e.last, buckets = {} }; bgAgg[k] = g end
+  bAdd(g.buckets, now, e.bytes)
   if e.last > g.last then g.last = e.last end
+end
+-- 重新评估窗口内旧记录的归属：规则更新（如新增后台域或新服务）后立即生效，不把旧的误判保留满窗口
+for k, g in pairs(agg) do
+  if g.host ~= '' and lm.is_bg(ctx, g.host) then
+    local b = bgAgg[g.src]
+    if not b then b = { src = g.src, bytes = 0, last = g.last, buckets = {} }; bgAgg[g.src] = b end
+    for m, v in pairs(g.buckets) do bAdd(b.buckets, m, v) end
+    if g.last > b.last then b.last = g.last end
+    agg[k] = nil
+  end
 end
 local bgList = {}
 local bgPersist = {}
 local bgTotal = 0
 for k, g in pairs(bgAgg) do
+  g.bytes = bSum(g.buckets, now)
   if (now - g.last) <= WIN and g.bytes > 0 then
     bgList[#bgList + 1] = { src = g.src, bytes = math.floor(g.bytes), last = g.last }
-    bgPersist[#bgPersist + 1] = g.src .. '\t' .. math.floor(g.bytes) .. '\t' .. g.last
+    bgPersist[#bgPersist + 1] = g.src .. '\t' .. math.floor(g.bytes) .. '\t' .. g.last .. '\t' .. bStr(g.buckets)
     bgTotal = bgTotal + g.bytes
   end
 end
@@ -809,14 +860,6 @@ table.sort(bgList, function(a, b) return a.bytes > b.bytes end)
 
 local rlist = {}
 local ulist = {}
--- 重新评估窗口内旧记录的归属：规则更新（如新增后台域或新服务）后立即生效，不把旧的误判保留满 10 分钟
-for k, g in pairs(agg) do
-  if g.host ~= '' and lm.is_bg(ctx, g.host) then
-    addBgBytes(g.src, g.bytes)
-    agg[k] = nil
-  end
-end
-
 for _, g in pairs(agg) do
   if (now - g.last) <= WIN and g.bytes > 0 then
     if g.host == '' then

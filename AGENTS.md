@@ -193,6 +193,7 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 | 重新打开面板首屏 5~8 秒才有数据 / 切左侧模块也卡 | 前端 `queue.js` 全局串行队列（首屏 10+ 个 CGI 串行）；离页页面定时器不清理、后台标签页也在轮询；`fav` CGI 前台等网络（最坏 10~30 s）占满 uhttpd `-n 16` 脚本槽位，连累全站；`sitename` 40 个并发小 CGI | `queue.js` 并发 4；`App.vue` 页面改 `defineAsyncComponent`、后台/隐藏停止轮询；各页 `onDeactivated` 清理定时器；`fav` 改后台抓取立即返回 404（`FAV_BG=1`）；`sitename?list=a,b` 批量只读。见 `docs/VISITS.md §11` |
 | 今日流量偏小 / 速率恒 0 / 累加值出现 `2147483647` | BusyBox awk 的 `%d` 是 32 位，超过 2 GB 的字节数被夹断；`rate.sh` 用它写 base/sample，`clients`/`flow`/`live`/`acct`/`ctmon.sh` 也都有 `%d` | 字节数一律 `%.0f`；今日 = flow 明细 + `tot − last`；base 夹断后按 `last − flow` 重建；见 `docs/VISITS.md §15` |
 | ctmon 死掉/双开，acct 卡住一小时以上 | `ctmon.sh` 的 pid 检查非原子且退出无条件删 pid；`acct.sh` 前台调常驻的 `ctmon.sh` | Rust 用 `OpenOptions::create_new(true)` 原子锁 + `/proc/<pid>` 判活、只在 pid 文件内容等于自身时删；`acct.sh` 后台起 ctmon；锁 >120s 过期 |
+| 「正在访问」下「纯 IP 未识别流量 / 后台流量」越滚越大（4 GB 级，甚至大于当天 WAN 总量） | `visit_collect.lua` 的窗口累加器 `agg_ct.tsv` / `bg_ct.tsv` 只按最后活跃时间过期，持续活跃的桶字节无限累加，「近 10 分钟」实为「自第一次出现以来的累计」 | 按分钟分桶的滑动窗口（`agg_ct.tsv` 第 6 列 / `bg_ct.tsv` 第 4 列存 `m:bytes` 桶串），超 `WIN` 的桶丢弃；旧格式归到最后活跃分钟；见 `docs/VISITS.md §16` |
 
 ---
 
