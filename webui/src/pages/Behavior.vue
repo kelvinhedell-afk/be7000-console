@@ -69,6 +69,38 @@ const siteOpen = ref({}) // ip -> 该终端是否展开全部网站
 let siteSeq = 0
 let siteTitleBusy = false
 const siteActiveCount = computed(() => siteRows.value.filter(s => s.active).length)
+// 网站图标一键补缺（/cgi-bin/favfill）：批量让后端抓取最近 7 天访问域名的 favicon
+const favFill = ref({ loaded: false, running: false, total: 0, done: 0, ok: 0, fail: 0, missing: 0 })
+let favFillSeq = 0
+async function loadFavFill() {
+  const seq = ++favFillSeq
+  try {
+    const r = await qcg('/favfill?action=status', 15000)
+    if (seq !== favFillSeq || !(r && r.ok)) return
+    const was = favFill.value.running
+    favFill.value = {
+      loaded: true, running: !!r.running,
+      total: Number(r.total) || 0, done: Number(r.done) || 0,
+      ok: Number(r.ok) || 0, fail: Number(r.fail) || 0, missing: Number(r.missing) || 0,
+    }
+    if (was && !favFill.value.running) {
+      // 抓完了：清掉之前的 favicon 失败记录，重新渲染图标并刷新网站访问数据
+      favIconErr.value = {}
+      loadSites()
+    }
+  } catch (e) { }
+}
+async function startFavFill() {
+  if (favFill.value.running) return
+  try {
+    await qcg('/favfill?action=start', 20000, 'POST')
+    await loadFavFill()
+    if (!favFill.value.running) {
+      toast.value = '网站图标补缺已启动；没有缺失图标时会直接结束'
+      loadSites()
+    }
+  } catch (e) { error.value = '启动图标补缺失败：' + e.message }
+}
 // 按网站聚合：同一 App / 同一 etld 归并成一个网站（含名下域名、终端、计数）
 const siteGroupsAll = computed(() => {
   const map = {}
@@ -874,6 +906,38 @@ const devStats = computed(() => {
   return { onlineN, offlineN: clients.value.length - onlineN, dist }
 })
 const devFilter = ref('all')
+// —— 终端表：列筛选 + 列排序（桌面表头点击 / 手机端排序下拉；菜单位置在卡片下方、表格上方）——
+const devIpQ = ref('')
+const devAppQ = ref('')
+const devUpMin = ref('')
+const devDownMin = ref('')
+const devConnMin = ref('')
+const devAccess = ref('all') // all | has | none
+const devNet = ref('all')    // all | normal | limited | blocked
+const devState = ref('all')  // all | online | offline
+const devSortKey = ref('')
+const devSortDir = ref('desc')
+const devSortKeys = [['', '默认（在线优先 / 实时速率）'], ['name', '终端信息'], ['ip', 'IP 地址'], ['up', '上行（实时）'], ['down', '下行（实时）'], ['conns', '会话数'], ['app', '常用 APP（TOP5）'], ['access', '正在访问'], ['net', '限速 / 联网状态'], ['status', '状态']]
+function devIpNum(ip) { const p = String(ip || '').split('.').map(x => Number(x) || 0); return (p[0] || 0) * 16777216 + (p[1] || 0) * 65536 + (p[2] || 0) * 256 + (p[3] || 0) }
+function devAppBytes(c) { let s = 0; for (const a of (appByIp.value[c.ip] || [])) s += Number(a.bytes) || 0; return s }
+function devAppText(c) { return (appByIp.value[c.ip] || []).map(a => a.name).join(' ') }
+function devConnCount(c) { const n = sessions(c.ip); return n === null || n === undefined ? -1 : (Number(n) || 0) }
+function devNetKind(c) {
+  if (c.blocked || qosOf(c).blocked) return 'blocked'
+  if (hasLimit(c)) return 'limited'
+  return 'normal'
+}
+function devNetRank(c) { const k = devNetKind(c); return k === 'limited' ? 1 : (k === 'blocked' ? 2 : 0) }
+function setDevSort(k) {
+  if (devSortKey.value === k) devSortDir.value = devSortDir.value === 'asc' ? 'desc' : 'asc'
+  else { devSortKey.value = k; devSortDir.value = (k === 'name' || k === 'ip') ? 'asc' : 'desc' }
+}
+watch(devSortKey, k => { devSortDir.value = (k === 'name' || k === 'ip' || k === '') ? 'asc' : 'desc' })
+const devAdvActive = computed(() => !!(devIpQ.value || devAppQ.value || devUpMin.value !== '' || devDownMin.value !== '' || devConnMin.value !== '' || devAccess.value !== 'all' || devNet.value !== 'all' || devState.value !== 'all'))
+function clearDevFilters() {
+  devIpQ.value = ''; devAppQ.value = ''; devUpMin.value = ''; devDownMin.value = ''; devConnMin.value = ''
+  devAccess.value = 'all'; devNet.value = 'all'; devState.value = 'all'
+}
 const customIcons = ref({})
 const iconLib = ref([])
 const iconLibLoaded = ref(false)
@@ -904,13 +968,46 @@ const devList = computed(() => {
   const q = devQuery.value.trim().toLowerCase()
   const seq = orderMap.value
   const f = devFilter.value
-  return clients.value.filter(c => {
+  const ipq = devIpQ.value.trim()
+  const appq = devAppQ.value.trim().toLowerCase()
+  const upMin = Number(devUpMin.value) || 0 // KB/s
+  const downMin = Number(devDownMin.value) || 0
+  const connMin = Number(devConnMin.value) || 0
+  const access = devAccess.value
+  const net = devNet.value
+  const st = devState.value
+  const list = clients.value.filter(c => {
     if (f === 'online' && !c.online) return false
     if (f === 'offline' && c.online) return false
     if (DEVTYPES.includes(f) && devType(c) !== f) return false
+    if (st === 'online' && !c.online) return false
+    if (st === 'offline' && c.online) return false
+    if (ipq && !String(c.ip || '').includes(ipq)) return false
+    if (net !== 'all' && devNetKind(c) !== net) return false
+    if (access !== 'all') { const has = !!lastSeen.value[c.ip]; if (access === 'has' && !has) return false; if (access === 'none' && has) return false }
+    if (appq && !devAppText(c).toLowerCase().includes(appq)) return false
+    if (upMin > 0 && (Number(c.rate_up) / 1024) < upMin) return false
+    if (downMin > 0 && (Number(c.rate_down) / 1024) < downMin) return false
+    if (connMin > 0 && devConnCount(c) < connMin) return false
     if (!q) return true
     return name(c).toLowerCase().includes(q) || c.ip.includes(q) || (c.mac || '').toLowerCase().includes(q)
-  }).slice().sort((a, b) => (seq[a.ip] ?? 999) - (seq[b.ip] ?? 999) || name(a).localeCompare(name(b)))
+  }).slice()
+  const k = devSortKey.value
+  if (!k) return list.sort((a, b) => (seq[a.ip] ?? 999) - (seq[b.ip] ?? 999) || name(a).localeCompare(name(b)))
+  const dir = devSortDir.value === 'asc' ? 1 : -1
+  return list.sort((a, b) => {
+    let r = 0
+    if (k === 'name') r = name(a).localeCompare(name(b), 'zh')
+    else if (k === 'ip') r = devIpNum(a.ip) - devIpNum(b.ip)
+    else if (k === 'up') r = (Number(a.rate_up) || 0) - (Number(b.rate_up) || 0)
+    else if (k === 'down') r = (Number(a.rate_down) || 0) - (Number(b.rate_down) || 0)
+    else if (k === 'conns') r = devConnCount(a) - devConnCount(b)
+    else if (k === 'app') r = devAppBytes(a) - devAppBytes(b)
+    else if (k === 'access') r = (lastSeen.value[a.ip] || '').localeCompare(lastSeen.value[b.ip] || '')
+    else if (k === 'net') r = devNetRank(a) - devNetRank(b)
+    else if (k === 'status') r = (a.online ? 1 : 0) - (b.online ? 1 : 0)
+    return dir * r || name(a).localeCompare(name(b), 'zh')
+  })
 })
 const lastSeen = computed(() => {
   const m = {}
@@ -1426,6 +1523,10 @@ function siteLogoErr(s) {
   if (a && a.icon) { badIcons.value = { ...badIcons.value, [a.icon]: true }; return }
   onSiteFavErr(favUrl(s.host))
 }
+// 上网记录（AdGuard 查询日志）域名图标：与「网站访问」同源（应用图标 / 官网 favicon）
+function auditHost(e) { return (e && e.question && e.question.name) || '' }
+function auditLogo(e) { return siteLogo({ host: auditHost(e) }) }
+function auditLogoErr(e) { siteLogoErr({ host: auditHost(e) }) }
 function termRows(g) { return siteOpen.value[g.ip] ? g.rows : g.rows.slice(0, 10) }
 function fmtMd(ts) {
   if (!ts) return '—'
@@ -1894,6 +1995,7 @@ function startTimers() {
   timers.push(setInterval(() => { if (!document.hidden && tab.value === 'board') loadClients() }, 2000))
   timers.push(setInterval(() => { if (!document.hidden && tab.value === 'devices') loadDeviceApps() }, 60000))
   timers.push(setInterval(() => { if (!document.hidden && tab.value === 'sites') loadSites() }, 60000))
+  timers.push(setInterval(() => { if (!document.hidden && tab.value === 'sites') loadFavFill() }, 3000))
   timers.push(setInterval(pollAudit, 5000))
 }
 
@@ -1911,7 +2013,7 @@ function onVisible() {
   loadClients(); loadMetrics()
   if (tab.value === 'board') loadBoardExtra()
   if (tab.value === 'devices') loadQos()
-  if (tab.value === 'sites') loadSites()
+  if (tab.value === 'sites') { loadSites(); loadFavFill() }
   if (tab.value === 'audit') pollAudit()
 }
 
@@ -1952,7 +2054,7 @@ watch(tab, v => {
     loadDeviceApps(); loadRemarks()
   }
   if (v === 'rules') { if (!policies.value.length) loadPolicies(); loadApps(); loadClients() }
-  if (v === 'sites') { if (!appsIdx.value.length) loadApps(); loadSites() }
+  if (v === 'sites') { if (!appsIdx.value.length) loadApps(); loadSites(); loadFavFill() }
   if (v === 'apps') { if (!apps.value.length) loadApps(); if (!iconStatus.value) loadIconStatus() }
 })
 </script>
@@ -2129,6 +2231,24 @@ watch(tab, v => {
         <span v-if="error" class="text-[12px] text-danger">{{ error }}</span>
       </div>
 
+      <!-- 终端表：列筛选 + 列排序 -->
+      <div class="card px-3 py-2 flex flex-wrap items-center gap-2 text-[12px]">
+        <span class="text-muted font-medium">列筛选：</span>
+        <input v-model="devIpQ" class="input w-[120px] h-7 text-[12px]" placeholder="IP 包含" />
+        <input v-model="devAppQ" class="input w-[150px] h-7 text-[12px]" placeholder="常用 APP 名称" />
+        <label class="text-faint">上行≥</label><input v-model="devUpMin" type="number" min="0" class="input w-[72px] h-7 text-[12px]" placeholder="KB/s" />
+        <label class="text-faint">下行≥</label><input v-model="devDownMin" type="number" min="0" class="input w-[72px] h-7 text-[12px]" placeholder="KB/s" />
+        <label class="text-faint">会话≥</label><input v-model="devConnMin" type="number" min="0" class="input w-[72px] h-7 text-[12px]" />
+        <select v-model="devAccess" class="input w-[126px] h-7 text-[12px]"><option value="all">正在访问：全部</option><option value="has">有</option><option value="none">无</option></select>
+        <select v-model="devNet" class="input w-[140px] h-7 text-[12px]"><option value="all">联网：全部</option><option value="normal">正常</option><option value="limited">限速中</option><option value="blocked">已断网</option></select>
+        <select v-model="devState" class="input w-[122px] h-7 text-[12px]"><option value="all">状态：全部</option><option value="online">在线</option><option value="offline">离线</option></select>
+        <span class="text-faint">|</span>
+        <span class="text-muted font-medium">排序：</span>
+        <select v-model="devSortKey" class="input w-[175px] h-7 text-[12px]"><option v-for="k in devSortKeys" :key="k[0]" :value="k[0]">{{ k[1] }}</option></select>
+        <button class="btn h-7 px-2 text-[11px]" :title="devSortDir === 'asc' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序'" :disabled="!devSortKey" @click="devSortDir = devSortDir === 'asc' ? 'desc' : 'asc'">{{ devSortDir === 'asc' ? '↑ 升序' : '↓ 降序' }}</button>
+        <button v-if="devAdvActive" class="btn h-7 px-2 text-[11px]" @click="clearDevFilters">清除列筛选</button>
+      </div>
+
       <!-- 终端网络管控面板：一键断网 / 一键限速 / 智能限速 / 实时状态 -->
       <div class="card space-y-3">
         <div class="card-header">
@@ -2182,9 +2302,16 @@ watch(tab, v => {
         <table class="w-full min-w-[1500px]">
           <thead><tr>
             <th class="th w-8"><input type="checkbox" :checked="devList.length > 0 && devList.every(c => selIps[c.ip])" @change="selectAllVisibleRows($event.target.checked)" /></th>
-            <th class="th">终端信息</th><th class="th">IP 地址</th><th class="th">上行（实时）</th><th class="th">下行（实时）</th>
-            <th class="th">会话数</th><th class="th">常用 APP（TOP5）</th><th class="th">正在访问</th><th class="th">限速 / 联网状态</th>
-            <th class="th">状态</th><th class="th text-right">操作</th>
+            <th class="th cursor-pointer select-none" @click="setDevSort('name')">终端信息<span v-if="devSortKey === 'name'" class="text-signal"> {{ devSortDir === 'asc' ? '▲' : '▼' }}</span></th>
+            <th class="th cursor-pointer select-none" @click="setDevSort('ip')">IP 地址<span v-if="devSortKey === 'ip'" class="text-signal"> {{ devSortDir === 'asc' ? '▲' : '▼' }}</span></th>
+            <th class="th cursor-pointer select-none" @click="setDevSort('up')">上行（实时）<span v-if="devSortKey === 'up'" class="text-signal"> {{ devSortDir === 'asc' ? '▲' : '▼' }}</span></th>
+            <th class="th cursor-pointer select-none" @click="setDevSort('down')">下行（实时）<span v-if="devSortKey === 'down'" class="text-signal"> {{ devSortDir === 'asc' ? '▲' : '▼' }}</span></th>
+            <th class="th cursor-pointer select-none" @click="setDevSort('conns')">会话数<span v-if="devSortKey === 'conns'" class="text-signal"> {{ devSortDir === 'asc' ? '▲' : '▼' }}</span></th>
+            <th class="th cursor-pointer select-none" @click="setDevSort('app')">常用 APP（TOP5）<span v-if="devSortKey === 'app'" class="text-signal"> {{ devSortDir === 'asc' ? '▲' : '▼' }}</span></th>
+            <th class="th cursor-pointer select-none" @click="setDevSort('access')">正在访问<span v-if="devSortKey === 'access'" class="text-signal"> {{ devSortDir === 'asc' ? '▲' : '▼' }}</span></th>
+            <th class="th cursor-pointer select-none" @click="setDevSort('net')">限速 / 联网状态<span v-if="devSortKey === 'net'" class="text-signal"> {{ devSortDir === 'asc' ? '▲' : '▼' }}</span></th>
+            <th class="th cursor-pointer select-none" @click="setDevSort('status')">状态<span v-if="devSortKey === 'status'" class="text-signal"> {{ devSortDir === 'asc' ? '▲' : '▼' }}</span></th>
+            <th class="th text-right">操作</th>
           </tr></thead>
           <tbody>
             <tr v-for="c in devList" :key="c.ip" class="hover:bg-raised/60">
@@ -2599,6 +2726,8 @@ watch(tab, v => {
         </select>
         <input v-model="siteQ" class="input w-[220px]" placeholder="搜索终端 / 网站 / 域名 / 应用" />
         <button class="btn" :disabled="siteLoading" @click="loadSites">{{ siteLoading ? '刷新中…' : '刷新' }}</button>
+        <button class="btn h-7 px-2 text-[11px]" :disabled="favFill.running" title="把最近 7 天访问过、还缺图标的网站交给后端逐个抓取 favicon（后台运行，可离开本页）" @click="startFavFill">{{ favFill.running ? '补缺中 ' + favFill.done + '/' + favFill.total : '一键补缺缺失图标' + (favFill.missing ? '（' + favFill.missing + '）' : '') }}</button>
+        <span v-if="favFill.running || favFill.done" class="text-[11px] text-faint">图标补缺：成功 {{ favFill.ok }} · 失败 {{ favFill.fail }}<template v-if="favFill.running"> · 进行中…</template></span>
         <span class="text-[12px] text-faint">
           最近 7 天 {{ siteGroupsAll.length }} 个网站 · {{ siteTotal }} 个域名 · 正在访问 {{ siteActiveCount }} 个 · 每 30 秒自动刷新
         </span>
@@ -2711,7 +2840,15 @@ watch(tab, v => {
             <tr v-for="(e, i) in pagedAudit" :key="i" class="hover:bg-raised/60">
               <td class="td text-muted font-mono text-[12px]">{{ clock(e.time) }}</td>
               <td class="td text-muted">{{ ipName(e.client) }}</td>
-              <td class="td">{{ e.question && e.question.name }}</td>
+              <td class="td">
+                <div class="inline-flex items-center gap-1.5">
+                  <span class="relative w-4 h-4 shrink-0 rounded bg-raised text-[10px] text-faint flex items-center justify-center overflow-hidden">
+                    {{ (auditHost(e) || '?').slice(0, 1) }}
+                    <img v-if="auditLogo(e)" :src="auditLogo(e)" class="absolute inset-0 w-full h-full object-contain bg-raised" loading="lazy" @error="auditLogoErr(e)" />
+                  </span>
+                  <span>{{ auditHost(e) }}</span>
+                </div>
+              </td>
               <td class="td text-muted">
                 <template v-if="domainAppName(e.question && e.question.name)">{{ domainAppName(e.question && e.question.name) }}</template>
                 <span v-else-if="isBackground(e.question && e.question.name)" class="text-faint">系统自动流量</span>

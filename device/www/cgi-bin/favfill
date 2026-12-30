@@ -1,0 +1,99 @@
+#!/bin/sh
+# favfill — 网站图标批量补缺（行为管理 → 网站访问）
+#   ?action=status  返回 {running,total,done,ok,fail,missing}
+#   ?action=start   启动后台 favfill.sh（批量把最近 7 天访问域名交给 cgi-bin/fav 抓 favicon）
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+
+. /data/monitor/cgi-auth.sh
+tok=$(cgi_token)
+AUTH=/tmp/xq_live.auth
+now=$(date +%s)
+ok=0
+if [ -f "$AUTH" ]; then
+  ats=$(cut -f1 "$AUTH" 2>/dev/null); atok=$(cut -f2 "$AUTH" 2>/dev/null)
+  if [ "$atok" = "$tok" ] && [ -n "$ats" ] && [ $((now - ats)) -lt 300 ]; then ok=1; fi
+fi
+if [ $ok -ne 1 ]; then
+  if [ -n "$tok" ]; then
+    c=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H "Authorization: $tok" http://127.0.0.1:9001/api/system/info)
+    if [ "$c" = "200" ]; then ok=1; ( umask 077; printf '%s\t%s\n' "$now" "$tok" > "$AUTH.$$" && mv -f "$AUTH.$$" "$AUTH" ); fi
+  fi
+fi
+if [ $ok -ne 1 ]; then printf 'Status: 401 Unauthorized\r\n\r\n'; printf '{"ok":false,"code":401}'; exit 0; fi
+printf '\r\n'
+
+MON=/data/monitor
+D=/tmp/favfill
+FAVDIR=$MON/www/fav
+SESS=$MON/visits/sessions
+action=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^action=//p' | head -1)
+case "$action" in start|status) ;; *) action=status ;; esac
+
+running=0
+if [ -f "$D/pid" ]; then
+  pid=$(cat "$D/pid" 2>/dev/null)
+  case "$pid" in ''|*[!0-9]*) pid=0 ;; esac
+  if [ "$pid" -gt 0 ] && kill -0 "$pid" 2>/dev/null; then running=1; fi
+fi
+
+if [ "$action" = "start" ] && [ "$running" -ne 1 ]; then
+  mkdir -p "$D" 2>/dev/null
+  ( /bin/sh "$MON/favfill.sh" </dev/null >/dev/null 2>&1 & ) 2>/dev/null
+  sleep 1
+  if [ -f "$D/pid" ]; then
+    pid=$(cat "$D/pid" 2>/dev/null)
+    case "$pid" in ''|*[!0-9]*) pid=0 ;; esac
+    if [ "$pid" -gt 0 ] && kill -0 "$pid" 2>/dev/null; then running=1; fi
+  fi
+fi
+
+total=0
+[ -f "$D/meta" ] && total=$(sed -n 's/^total=//p' "$D/meta" | head -1)
+case "$total" in ''|*[!0-9]*) total=0 ;; esac
+done_n=0; ok_n=0; fail_n=0
+if [ -f "$D/done.tsv" ]; then
+  done_n=$(wc -l < "$D/done.tsv" 2>/dev/null | tr -d ' '); case "$done_n" in ''|*[!0-9]*) done_n=0 ;; esac
+  ok_n=$(grep -c '^ok' "$D/done.tsv" 2>/dev/null); case "$ok_n" in ''|*[!0-9]*) ok_n=0 ;; esac
+  fail_n=$(grep -c '^fail' "$D/done.tsv" 2>/dev/null); case "$fail_n" in ''|*[!0-9]*) fail_n=0 ;; esac
+fi
+
+# 缺失数：最近 7 天访问过的主域里还没有缓存图标的数量（60 秒内复用上次结果）
+missing=0
+MF=$D/miss.txt
+fresh=0
+if [ -f "$MF" ]; then
+  mt=$(date -r "$MF" +%s 2>/dev/null || echo 0)
+  case "$mt" in ''|*[!0-9]*) mt=0 ;; esac
+  [ $((now - mt)) -lt 60 ] && fresh=1
+fi
+if [ "$fresh" -ne 1 ]; then
+  mkdir -p "$D" 2>/dev/null
+  : > "$D/domains.cgi.tmp"
+  for f in "$SESS"/*.tsv; do
+    [ -f "$f" ] || continue
+    awk -F'\t' '{print $2}' "$f"
+  done | lua "$MON/favdomains.lua" > "$D/domains.cgi.tmp" 2>/dev/null
+  m=0
+  while IFS= read -r dom; do
+    [ -n "$dom" ] || continue
+    if [ ! -s "$FAVDIR/$dom.bin" ] || [ ! -s "$FAVDIR/$dom.ct" ]; then m=$((m + 1)); fi
+  done < "$D/domains.cgi.tmp"
+  rm -f "$D/domains.cgi.tmp"
+  echo "$m" > "$MF"
+fi
+missing=$(cat "$MF" 2>/dev/null)
+case "$missing" in ''|*[!0-9]*) missing=0 ;; esac
+
+if [ "$running" -eq 1 ]; then r=true; else r=false; fi
+printf '{"ok":true,"running":%s,"total":%s,"done":%s,"ok":%s,"fail":%s,"missing":%s}\n' "$r" "$total" "$done_n" "$ok_n" "$fail_n" "$missing"

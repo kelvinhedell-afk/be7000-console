@@ -424,6 +424,39 @@ AdGuard 每次 querylog 请求固定约 15 jiffies（~0.15 s 单核，limit=1 �
 - `/cgi-bin/activity?ip=192.168.31.238` 能查出刚才的记录；`ip=192.168.31.86` 出现 iPhone 的 `device-config.pcms.apple.com` 等；`ip6map.tsv` 新增 7 条 fe80 → IPv4 映射；
 - `selftest.sh` 57/57（100%）。
 
+## 17 活跃域名不刷新 / 网站图标补缺 / 上网记录图标 / 终端列筛选排序（2026-12-31，1.1.8）
+
+### 17.1 概览「活跃域名」长时间不刷新：`.lua.lock` 只建不删
+
+- 现象：概览「活跃域名」的流量数字停在某个值，10 秒轮询拿到的 `out.json` 一直是同一份；设备上 `/tmp/visits/out.json` 的 mtime/ts 卡住 40 s 以上。
+- 根因：`visit_collect.lua` 用 `mkdir /tmp/visits/.lua.lock` 做单实例锁，冲突时按 60 s TTL 回收旧锁，但**正常结束从不删锁**——每次跑完锁要留 60 s 才过期，前端 10 s 轮询与每分钟 cron 几乎全被 `return`，数据实际每分钟才更新一次。
+- 修法：`writeAtomic(out.json)` 之后 `os.execute('rm -rf "' .. luaLock .. '"')` 释放锁。
+- 验证：连续请求 `/cgi-bin/visits` 的 `ts` 由 1798662305 → 1798662370 → 1798662377（间隔 6–7 s）；概览「活跃域名」12 s 内数值更新（`v26-cha.toutiaovod.com` 15.5 MB → 16.0 MB）。
+
+### 17.2 网站图标一键补缺（`/cgi-bin/favfill` + `favfill.sh` + `favdomains.lua`）
+
+- `fav` 原有 bug：`PX="http://127.0.0.1:7890"` 被 `curl $px ...` 直接拼在命令里，curl 把它当成**又一个 URL**（不是 `-x` 代理），真正的目标 URL 反而输出到 stdout、`-o` 文件为空 → 所有走代理的 favicon（含 Google s2 兜底）必然失败，`sitename` 同样写法。修法：`PX="-x http://127.0.0.1:$MPORT"`。修后 `douyin.com`（s2 代理，827 B PNG）、`bilibili.com`（1664 B）、`sitename d=github.com → GitHub` 均成功。
+- 新接口 `GET /cgi-bin/favfill?action=status|start`：status 返回 `{running,total,done,ok,fail,missing}`；start 后台起 `favfill.sh` 并立即返回。鉴权与 iconfetch 相同（`cgi-auth.sh` + `/tmp/xq_live.auth` 300 s 缓存 + `/api/system/info` 回退）。
+- `favdomains.lua`：把最近 7 天 sessions 里的 host 归一为可注册主域（与 `fav`/`sitename` 同一两级后缀表，过滤非法字符、纯 IP、`.local/.lan/...`），输出去重排序列表。
+- `favfill.sh`：对每个「最近 7 天访问过 + 还没有 `.bin/.ct` 缓存 + 不在 15 分钟负缓存内」的主域，按 3 个 worker 并发调用 `FAV_BG=1 D=<域> /bin/sh cgi-bin/fav`，结果写 `/tmp/favfill/done.tsv`（`ok|fail \t 域名`）；pid 放 `/tmp/favfill/pid`，重复启动直接退出；`meta` 记总任务数。**不要用 `timeout`**：本机 BusyBox 的 `timeout` 把第一个参数当命令，`timeout 45 cmd` 报 `can't execute '45'` 直接失败（实测），而 fav 内部每条 curl 已有 `-m` 超时。
+- 前端（网站访问页工具条）：「一键补缺缺失图标（N）」按钮（运行中显示 `补缺中 done/total`，3 秒轮询状态；完成时清 `favIconErr` 并 `loadSites()` 刷新）。
+- 实测一轮：224 个缺失主域，约 4 分钟跑完（大量是广告/遥测小域，本就没有 favicon，失败属正常）。
+
+### 17.3 上网记录域名加图标
+
+- 上网记录表域名列改为「首字圆标 + 图标」：`auditLogo(e)` 复用 `siteLogo({host})`（应用图标 / 官网 favicon 同源），`auditLogoErr` 复用失败记录表，加载失败回退首字圆标。实测第一页 32 行都渲染了 `img`。
+
+### 17.4 终端表列筛选 + 升降序
+
+- 终端页工具条下方新增「列筛选 / 排序」条：IP 包含、常用 APP 名称、上行≥(KB/s)、下行≥(KB/s)、会话≥、正在访问（全部/有/无）、联网（全部/正常/限速中/已断网）、状态（全部/在线/离线）；排序下拉（默认 / 终端信息 / IP / 上行 / 下行 / 会话数 / 常用 APP / 正在访问 / 限速联网状态 / 状态）+ 升降切换 + 清除列筛选。与原有名称搜索、类型卡片筛选、`devFilter` 叠加生效（`devList` computed 内统一过滤+排序）。
+- 桌面表头 9 列均可点击排序并显示 ▲/▼；手机卡片共用同一 `devList`。
+- 验证：点「下行」表头一次 → 最大 104.4 KB/s 在最前，再点一次 → 0 B/s 在最前；IP 筛选 `.94` → 1 行。
+
+### 17.5 验证
+
+- 设备：`sh -n` / `lua loadfile` 全过；`favdomains.lua` 测试（`vop.baidu.com→baidu.com`、`state.renruikeji.cn→renruikeji.cn`、`www.aaa.com.cn→aaa.com.cn`、`localhost/192.168.31.1/foo.local` 被过滤）；`favfill status` 正常推进。
+- 浏览器（headless Chrome）：活跃域名 12 s 更新、终端筛选/排序/清除、网站访问「补缺中 58/224」、上网记录 32 个域名图标。
+
 ## 15 今日流量偏小 / 未归属 / 终端实时（2026-12-31）
 
 - **BusyBox awk 的 `%d` 是 32 位**：累计字节超过 2 GB 就被夹成 `2147483647`。受影响的写入点全改 `%.0f`：`rate.sh`（base / rate / sample）、`ctmon.sh`（shell 回退）、`acct.sh`（hist）、`clients`（JSON 的 today/rate/total）、`flow`、`live`。`sample.tsv` 被夹断会让速率恒 0，`base` 被夹断会让今日流量从 2GB 处回算错乱。
@@ -438,7 +471,7 @@ AdGuard 每次 querylog 请求固定约 15 jiffies（~0.15 s 单核，limit=1 �
 - 措辞更正（2026-12-31）：旧文案写「心跳 / 联网探测 / 遥测」是拟人化说法，既不像路由器面板的口径也没说清来源（这些是**终端和路由自身**自动发出的流量，不是某个用户在上网）。按 02:14 实测的 `bg` 域名构成改写为：推送与在线保活（`client.wns.windows.com` 82 次、`mtalk.google.com` 26、`hb.zhenyunpan.com` 211、`account.fnnas.com`/`aps.fnnas.com` 20、`api.miwifi.com` 150）、自动更新/镜像（`mirrors.cloud.tencent.com` 662、`bag.itunes.apple.com` 18）、时间同步（`pool.ntp.org` 及子域约 100、`time.apple.com` 8）、联网状态检测（`clients2.google.com` 13）、证书校验（`ocsp2.apple.com` 15）、公网 IP 查询（`6.ipw.cn` 228、`v6.ident.me` 114、`ipv6.icanhazip.com` 114、`api6.ipify.org` 114）、统计上报（`galileotelemetry.tencent.com` 120、`apd-pcdnwx*.teg.tencent-cloud.net` 32）。判定规则（`@bg` + `DEFAULT_BG` + `BG_RE`）没有改，只改显示文案。
 - 旧口径的 bug：`agg_ct.tsv` / `bg_ct.tsv` 的窗口只按「最后活跃时间」过期——某个（终端, 域名/未识别）只要一直有流量，字节就无限累加，标签写着「近 10 分钟」实际是「自该桶第一次出现以来的累计」。实测 12-31 凌晨 .194 / .238 / .94 三个 `-unknown-` 桶从开机起攒到 4.35 GB（大于当天 WAN 3.4 GB）。
 - 修法：按分钟分桶。`agg_ct.tsv` 格式 `src \t hk \t total \t last \t n \t m1:b1,m2:b2,...`，`bg_ct.tsv` 为 `src \t total \t last \t m1:b1,...`；每轮新增字节记入当前分钟桶（`floor(now/60)*60`），丢掉落出 `WIN` 的桶后重算 total；旧格式（无桶列）读入时整笔归到最后活跃分钟，最多再保留 `WIN` 秒。规则重判（域名 → `@bg`）时桶一起搬到后台桶。
-- 已清设备上 `/tmp/visits/agg_ct.tsv`、`bg_ct.tsv` 的放大状态；实测 unknown 从 4.35 GB 回落到 22 MB，之后随真实流量增长。`/tmp/visits/out.json` 仍受 `.lua.lock` 60 s TTL 节流（cron 每分钟刷一次），页面每 5 秒轮询多数拿到的就是最近一次缓存。
+- 已清设备上 `/tmp/visits/agg_ct.tsv`、`bg_ct.tsv` 的放大状态；实测 unknown 从 4.35 GB 回落到 22 MB，之后随真实流量增长。`/tmp/visits/out.json` 的 `.lua.lock` 节流问题已在 1.1.8 修复（见 §17）。
 
 ## 14 行为管理 → 流量统计下钻（2026-12-31）
 

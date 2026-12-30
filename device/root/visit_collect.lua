@@ -916,3 +916,7 @@ for i = 1, #bgList do
 end
 buf[#buf + 1] = '],"bgBytes":' .. math.floor(bgTotal) .. '}\n'
 writeAtomic(D .. '/out.json', table.concat(buf))
+
+-- 释放单实例锁：之前建了锁却从不删除，下一次运行只能等 60 秒 TTL 过期，
+-- 导致「正在访问」/活跃域名数据每分钟最多更新一次（前端 10 秒轮询全部拿到旧 out.json）。
+os.execute('rm -rf "' .. luaLock .. '"')

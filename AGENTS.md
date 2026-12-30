@@ -194,6 +194,8 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 | 今日流量偏小 / 速率恒 0 / 累加值出现 `2147483647` | BusyBox awk 的 `%d` 是 32 位，超过 2 GB 的字节数被夹断；`rate.sh` 用它写 base/sample，`clients`/`flow`/`live`/`acct`/`ctmon.sh` 也都有 `%d` | 字节数一律 `%.0f`；今日 = flow 明细 + `tot − last`；base 夹断后按 `last − flow` 重建；见 `docs/VISITS.md §15` |
 | ctmon 死掉/双开，acct 卡住一小时以上 | `ctmon.sh` 的 pid 检查非原子且退出无条件删 pid；`acct.sh` 前台调常驻的 `ctmon.sh` | Rust 用 `OpenOptions::create_new(true)` 原子锁 + `/proc/<pid>` 判活、只在 pid 文件内容等于自身时删；`acct.sh` 后台起 ctmon；锁 >120s 过期 |
 | 「正在访问」下「纯 IP 未识别流量 / 后台流量」越滚越大（4 GB 级，甚至大于当天 WAN 总量） | `visit_collect.lua` 的窗口累加器 `agg_ct.tsv` / `bg_ct.tsv` 只按最后活跃时间过期，持续活跃的桶字节无限累加，「近 10 分钟」实为「自第一次出现以来的累计」 | 按分钟分桶的滑动窗口（`agg_ct.tsv` 第 6 列 / `bg_ct.tsv` 第 4 列存 `m:bytes` 桶串），超 `WIN` 的桶丢弃；旧格式归到最后活跃分钟；见 `docs/VISITS.md §16` |
+| 概览「活跃域名」/「正在访问」很久才刷新一次，`/tmp/visits/out.json` 的 ts 卡 40 s+ | `visit_collect.lua` 的 `.lua.lock` 单实例锁只建不删，正常结束要等 60 s TTL 过期；前端 10 s 轮询全被 `return` | 在 `writeAtomic(out.json)` 后 `os.execute('rm -rf "' .. luaLock .. '"')`；见 `docs/VISITS.md §17.1` |
+| 网站图标大面积缺失 / Google s2 兜底和代理首页从不生效 / `sitename` 只能直连 | `cgi-bin/fav` 与 `cgi-bin/sitename` 的 `PX="http://127.0.0.1:$MPORT"` 被 `curl $px ...` 当成额外 URL（缺 `-x`），目标页输出到 stdout、`-o` 文件为空 | `PX="-x http://127.0.0.1:$MPORT"`；批量补缺用 `GET /cgi-bin/favfill?action=start`（见 `docs/VISITS.md §17.2`） |
 
 ---
 

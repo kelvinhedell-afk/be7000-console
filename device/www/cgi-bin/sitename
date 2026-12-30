@@ -152,7 +152,7 @@ fi
 
 MPORT=$(awk -F'[:[:space:]]+' '/^[[:space:]]*mixed-port:/ {print $2; exit}' /data/ShellCrash/config.yaml 2>/dev/null)
 case "$MPORT" in ''|*[!0-9]*) MPORT=7890 ;; esac
-PX="http://127.0.0.1:$MPORT"
+PX="-x http://127.0.0.1:$MPORT"
 tmp="/tmp/sitename.$$.html"
 
 fetch_title() {

@@ -128,7 +128,7 @@ fi
 
 MPORT=$(awk -F'[:[:space:]]+' '/^[[:space:]]*mixed-port:/ {print $2; exit}' /data/ShellCrash/config.yaml 2>/dev/null)
 case "$MPORT" in ''|*[!0-9]*) MPORT=7890 ;; esac
-PX="http://127.0.0.1:$MPORT"
+PX="-x http://127.0.0.1:$MPORT"
 PH_MD5="b8a0bf372c762e966cc99ede8682bc71 95ac6da14da2b32a759491d0197c8181 5415af037bee87454c6b18b243bfa8fb 1b265873a6a11a032d79de1ae1ff08ff 2e20b3ff01cb18afc204b0d684b3d424 a981eac16aa5313d252c39c641526845 ab1fb25b83d4b333ea661a84bd298b2e"
 
 # 尝试下载并校验图片；成功则把 Content-Type 写入全局 ok_ct 并返回 0

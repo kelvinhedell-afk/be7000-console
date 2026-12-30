@@ -11,6 +11,24 @@
 
 （下一次改动写在这里，发版时移入对应版本段。）
 
+## [1.1.8] - 2026-12-31
+
+### 修复
+
+- **概览「活跃域名」长时间不刷新**：`visit_collect.lua` 单实例锁 `/tmp/visits/.lua.lock` 只建不删，正常结束后要等 60 s TTL 才自动回收，前端 10 秒轮询与每分钟 cron 全被拒，`out.json` 实际每分钟才更新一次（实测 ts 卡 40 s+，手动跑 1 秒完成）。现在 `writeAtomic(out.json)` 后显式删除锁目录；实测 `visits` 的 `ts` 6–7 秒一跳、概览活跃域名 12 秒内数值更新。
+- **网站图标抓取走代理必失败（`cgi-bin/fav`、`cgi-bin/sitename`）**：`PX="http://127.0.0.1:7890"` 被 `curl $px ...` 直接当成额外 URL，没有 `-x`，真正的目标页输出到 stdout、`-o` 文件为空，Google s2 兜底和代理首页全部失效。改为 `PX="-x http://127.0.0.1:$MPORT"`；修后 `douyin.com` / `bilibili.com` favicon、`sitename d=github.com` 均成功。
+
+### 新增
+
+- **网站访问：一键补缺缺失图标**。新接口 `GET /cgi-bin/favfill?action=status|start`（返回 `{running,total,done,ok,fail,missing}`）；`favdomains.lua` 把最近 7 天 sessions 的 host 归一为主域；`favfill.sh` 用 3 个 worker 后台调用 `FAV_BG=1 D=<域> cgi-bin/fav`（结果记 `/tmp/favfill/done.tsv`，重复启动自动退出）；页面工具条新增「一键补缺缺失图标（N）」按钮，运行中显示 `补缺中 done/total`、3 秒轮询、完成后刷新列表。实测 224 个缺失主域约 4 分钟跑完（广告/遥测小域本无 favicon，失败属正常）。
+- **上网记录域名加图标**：域名列改为「首字圆标 + 图标」，复用网站访问的 `siteLogo`（应用图标 / 官网 favicon）；加载失败回退首字圆标。
+- **终端表列筛选 + 升降序**：筛选条支持 IP 包含、常用 APP 名称、上行≥/下行≥（KB/s）、会话≥、正在访问（有/无）、联网（正常/限速中/已断网）、状态（在线/离线）；排序支持默认/终端信息/IP/上行/下行/会话数/常用 APP/正在访问/限速联网状态/状态 + 升/降切换 + 清除；桌面 9 个表头可点击并显示 ▲/▼，手机卡片共用同一结果。
+
+### 文档
+
+- `docs/VISITS.md` 新增 §17（锁不释放 / fav 代理 bug / favfill 组成与用法 / 上网记录图标 / 终端筛选排序 / 验证记录）；更正 §16 中「out.json 仍受 60 s 节流」的旧描述。
+- `AGENTS.md` 已知坑表补「活跃域名不刷新（锁不释放）」「网站图标抓取走代理失败（PX 缺 -x）」两行。
+
 ## [1.1.7] - 2026-12-31
 
 ### 修复
