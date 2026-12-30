@@ -211,7 +211,7 @@ function bytes(n) {
   if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB'
   if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB'
   if (n >= 1024) return (n / 1024).toFixed(0) + ' KB'
-  return n + ' B'
+  return Math.round(n) + ' B'
 }
 function rate(n) {
   n = Number(n) || 0
@@ -505,8 +505,8 @@ const flowHours = computed(() => {
 })
 const flowDays = computed(() => {
   if (wan.value) {
-    const list = (wan.value.daily || []).map(x => ({ day: x.d, total: (x.rx || 0) + (x.tx || 0) }))
-    const t = { day: wan.value.day, total: wan.value.rx + wan.value.tx }
+    const list = (wan.value.daily || []).map(x => ({ day: x.d, rx: x.rx || 0, tx: x.tx || 0, total: (x.rx || 0) + (x.tx || 0) }))
+    const t = { day: wan.value.day, rx: wan.value.rx || 0, tx: wan.value.tx || 0, total: (wan.value.rx || 0) + (wan.value.tx || 0) }
     const merged = list.filter(x => x.day !== t.day).concat([t]).slice(-7)
     return { list: merged, max: Math.max(1, ...merged.map(x => x.total)) }
   }
@@ -549,6 +549,201 @@ const flowAgg = computed(() => {
   const maxDay = Math.max(1, ...days.map(x => x.total))
   return { hourUp, hourDn, days, devices, maxHour, maxDay, todayTotal }
 })
+
+// ── 流量统计下钻（/flowdetail：按天/小时给出 WAN 与逐终端流量）──────────────
+const flowSel = ref(null)            // null=今日全天 | {kind:'hour',hour,day} | {kind:'day',day}
+const flowDetail = ref(null)
+const flowLoading = ref(false)
+const flowErr = ref('')
+const flowQ = ref('')
+const flowFilter = ref({ now: '', week: '', avg: '', peak: '' })
+const flowSort = ref('now:desc')
+const flowHoverHour = ref(null)
+const flowHoverDay = ref(null)
+let flowDetailSeq = 0
+const FLOW_FILTER_OPTS = {
+  now: [['', '全部'], ['gt0', '有流量（>0）'], ['m100', '≥ 100 MB'], ['g1', '≥ 1 GB'], ['eq0', '无流量（0）']],
+  week: [['', '全部'], ['gt0', '有流量（>0）'], ['g1', '≥ 1 GB'], ['g10', '≥ 10 GB']],
+  avg: [['', '全部'], ['gt0', '有流量（>0）'], ['m50', '≥ 50 MB'], ['m500', '≥ 500 MB']],
+  peak: [['', '全部'], ['night', '凌晨 00–06 时'], ['morning', '上午 06–12 时'], ['afternoon', '下午 12–18 时'], ['evening', '晚间 18–24 时'], ['none', '无高峰记录']],
+}
+const FLOW_SORT_OPTS = [
+  ['now:desc', '当天流量 高→低'], ['now:asc', '当天流量 低→高'],
+  ['sel:desc', '所选时段 高→低'], ['sel:asc', '所选时段 低→高'],
+  ['week:desc', '最近 7 天 高→低'], ['week:asc', '最近 7 天 低→高'],
+  ['avg:desc', '日均流量 高→低'], ['avg:asc', '日均流量 低→高'],
+  ['peak:asc', '高峰期时段 早→晚'], ['peak:desc', '高峰期时段 晚→早'],
+  ['name:asc', '终端名 A→Z'],
+]
+const flowToday = computed(() => (wan.value && wan.value.day) || (flow.value && flow.value.today) || '')
+function hourRange(h) { return pad(h) + ':00–' + (h === 23 ? '24:00' : pad(h + 1) + ':00') }
+function shortBytes(n) {
+  n = Number(n) || 0
+  if (n >= 1073741824) { const v = n / 1073741824; return (v >= 10 ? v.toFixed(0) : v.toFixed(1)) + 'G' }
+  if (n >= 1048576) { const v = n / 1048576; return (v >= 10 ? v.toFixed(0) : v.toFixed(1)) + 'M' }
+  if (n >= 1024) { const v = n / 1024; return (v >= 10 ? v.toFixed(0) : v.toFixed(1)) + 'K' }
+  return Math.round(n) + ' B'
+}
+function flowHourLine(h) {
+  const fh = flowHours.value
+  const up = fh ? (fh.up[h] || 0) : 0
+  const dn = fh ? (fh.down[h] || 0) : 0
+  return hourRange(h) + ' · 上行 ' + bytes(up) + ' · 下行 ' + bytes(dn) + ' · 合计 ' + bytes(up + dn)
+}
+function hourTip(h) { return flowHourLine(h) + '\n点击查看该小时各终端流量，再次点击取消' }
+function flowDayInfo(day) { return flowDays.value ? (flowDays.value.list.find(x => x.day === day) || null) : null }
+function flowDayLine(day) {
+  const it = flowDayInfo(day)
+  if (!it) return day
+  return day + ' · 当天总计 ' + bytes(it.total) + '（上行 ' + bytes(it.tx) + ' · 下行 ' + bytes(it.rx) + '）'
+}
+function dayTip(d) {
+  return d.day + '\n当天总计 ' + bytes(d.total) + '\n上行 ' + bytes(d.tx) + ' · 下行 ' + bytes(d.rx) + '\n点击查看当天各终端流量，再次点击取消'
+}
+function flowDetailQuery() {
+  const s = flowSel.value
+  if (!s) return ''
+  if (s.kind === 'hour') return '?day=' + (s.day || flowToday.value) + '&hour=' + s.hour
+  return '?day=' + s.day
+}
+async function loadFlowDetail() {
+  const seq = ++flowDetailSeq
+  flowLoading.value = true
+  try {
+    const d = await qcg('/flowdetail' + flowDetailQuery(), 20000)
+    if (seq !== flowDetailSeq) return
+    if (!d || typeof d !== 'object' || !Array.isArray(d.devices)) throw new Error('返回数据异常')
+    flowDetail.value = d
+    flowErr.value = ''
+  } catch (e) {
+    if (seq !== flowDetailSeq) return
+    flowErr.value = (e && e.message) || '加载失败'
+  } finally {
+    if (seq === flowDetailSeq) flowLoading.value = false
+  }
+}
+async function refreshFlow() {
+  loadFlow()
+  loadWan()
+  await loadFlowDetail()
+}
+watch(flowSel, () => { if (tab.value === 'flow') loadFlowDetail() })
+function resetFlowSel() {
+  if (flowSel.value) flowSel.value = null
+  if (flowSort.value.indexOf('sel:') === 0) flowSort.value = 'now:desc'
+}
+function pickFlowHour(h) {
+  const s = flowSel.value
+  if (s && s.kind === 'hour' && s.hour === h) resetFlowSel()
+  else { flowSel.value = { kind: 'hour', hour: h, day: flowToday.value }; flowSort.value = 'sel:desc' }
+}
+function pickFlowDay(day) {
+  const s = flowSel.value
+  if (s && s.kind === 'day' && s.day === day) resetFlowSel()
+  else if (day === flowToday.value) resetFlowSel()
+  else { flowSel.value = { kind: 'day', day }; flowSort.value = 'sel:desc' }
+}
+const flowHasHour = computed(() => !!(flowDetail.value && flowDetail.value.sel && flowDetail.value.sel.kind === 'hour'))
+const flowSelDay = computed(() => (flowDetail.value && flowDetail.value.sel && flowDetail.value.sel.day) || flowToday.value)
+const flowIsTodaySel = computed(() => flowSelDay.value === flowToday.value)
+const flowSelLabel = computed(() => {
+  const s = flowSel.value
+  if (s && s.kind === 'hour') return (flowIsTodaySel.value ? '今日 ' : (s.day || '').slice(5) + ' ') + hourRange(s.hour)
+  if (s && s.kind === 'day') return s.day === flowToday.value ? '今日全天' : s.day.slice(5) + ' 全天'
+  return '今日全天'
+})
+const flowNowCol = computed(() => (flowIsTodaySel.value ? '今日' : flowSelDay.value.slice(5)) + ' 流量')
+const flowDayActive = computed(() => {
+  const s = flowSel.value
+  if (s && s.kind === 'day') return s.day
+  if (!s) return flowToday.value
+  return ''
+})
+const flowRows = computed(() => {
+  const d = flowDetail.value
+  if (!d || !Array.isArray(d.devices)) return []
+  const days = (d.range && d.range.days) || 7
+  return d.devices.map(x => {
+    const du = (x.day && x.day[0]) || 0, dd = (x.day && x.day[1]) || 0
+    const ru = (x.range && x.range[0]) || 0, rd = (x.range && x.range[1]) || 0
+    const su = (x.sel && x.sel[0]) || 0, sd = (x.sel && x.sel[1]) || 0
+    const mac = String(x.mac || '').toUpperCase()
+    const c = clients.value.find(c => c.ip === x.ip) || (mac ? clients.value.find(c => String(c.mac || '').toUpperCase() === mac) : null)
+    return {
+      ip: x.ip, mac, c, title: c ? name(c) : x.ip,
+      now: du + dd, nowUp: du, nowDn: dd,
+      sel: su + sd, selUp: su, selDn: sd,
+      week: ru + rd, weekUp: ru, weekDn: rd,
+      avg: (ru + rd) / days,
+      peak: (typeof x.peak === 'number' && x.peak >= 0) ? x.peak : null,
+      days: x.days || 0,
+    }
+  })
+})
+function flowPass(v, code) {
+  if (!code) return true
+  if (code === 'gt0') return v > 0
+  if (code === 'eq0') return v === 0
+  if (code === 'm100') return v >= 100 * 1048576
+  if (code === 'g1') return v >= 1073741824
+  if (code === 'g10') return v >= 10 * 1073741824
+  if (code === 'm50') return v >= 50 * 1048576
+  if (code === 'm500') return v >= 500 * 1048576
+  return true
+}
+function flowPassPeak(peak, code) {
+  if (!code) return true
+  if (code === 'none') return peak === null
+  if (peak === null) return false
+  if (code === 'night') return peak < 6
+  if (code === 'morning') return peak < 12
+  if (code === 'afternoon') return peak < 18
+  return peak >= 18
+}
+const flowFilterActive = computed(() => flowQ.value.trim() !== '' || !!(flowFilter.value.now || flowFilter.value.week || flowFilter.value.avg || flowFilter.value.peak))
+const flowSorted = computed(() => {
+  const q = flowQ.value.trim().toLowerCase()
+  const f = flowFilter.value
+  const list = flowRows.value.filter(r =>
+    (!q || r.title.toLowerCase().includes(q) || r.ip.includes(q) || (r.mac && r.mac.toLowerCase().includes(q))) &&
+    flowPass(r.now, f.now) && flowPass(r.week, f.week) && flowPass(r.avg, f.avg) && flowPassPeak(r.peak, f.peak))
+  const [key, dir] = flowSort.value.split(':')
+  const mul = dir === 'asc' ? 1 : -1
+  return list.slice().sort((a, b) => {
+    if (key === 'name') return a.title.localeCompare(b.title, 'zh-CN') * mul
+    if (key === 'peak') {
+      if (a.peak === null && b.peak === null) return 0
+      if (a.peak === null) return 1
+      if (b.peak === null) return -1
+      return (a.peak - b.peak) * mul
+    }
+    const av = a[key] || 0, bv = b[key] || 0
+    return (av - bv) * mul
+  })
+})
+function clearFlowFilters() { flowQ.value = ''; flowFilter.value = { now: '', week: '', avg: '', peak: '' } }
+function toggleFlowSort(key) {
+  const [k, d] = flowSort.value.split(':')
+  if (k === key) flowSort.value = key + ':' + (d === 'desc' ? 'asc' : 'desc')
+  else flowSort.value = key === 'name' ? 'name:asc' : key + (key === 'peak' ? ':asc' : ':desc')
+}
+function flowSortArrow(key) {
+  const [k, d] = flowSort.value.split(':')
+  if (k !== key) return ''
+  return d === 'asc' ? '▲' : '▼'
+}
+const flowWanSel = computed(() => {
+  const w = flowDetail.value && flowDetail.value.wan
+  if (w && w.sel) return w.sel
+  return { rx: 0, tx: 0, total: 0 }
+})
+const flowSumSel = computed(() => {
+  const s = flowDetail.value && flowDetail.value.sum
+  if (s && s.sel) return (s.sel[0] || 0) + (s.sel[1] || 0)
+  return 0
+})
+const flowUnaccounted = computed(() => Math.max(0, (flowWanSel.value.total || 0) - flowSumSel.value))
+const flowActiveCount = computed(() => flowRows.value.filter(r => r.sel > 0).length)
 
 function deviceName(ip) {
   const c = clients.value.find(x => x.ip === ip)
@@ -1698,7 +1893,7 @@ watch(tab, v => {
   if (v !== 'board') dropPending(k => k.indexOf('/metrics') === 0)
   if (v === 'board') { loadMetrics(); loadBoardExtra(); loadClients() }
   if (v === 'audit') { if (!rows.value.length) loadAudit(); else pollAudit() }
-  if (v === 'flow') { if (!flow.value) loadFlow(); if (!wan.value) loadWan() }
+  if (v === 'flow') { if (!flow.value) loadFlow(); if (!wan.value) loadWan(); loadFlowDetail() }
   if (v === 'devices') {
     if (!appsIdx.value.length) loadApps()
     loadDeviceApps(); loadRemarks()
@@ -2176,53 +2371,147 @@ watch(tab, v => {
 
     <!-- 流量统计 -->
     <template v-else-if="tab === 'flow'">
-      <div class="flex items-center gap-3">
-        <button class="btn" @click="loadFlow">刷新</button>
+      <div class="flex flex-wrap items-center gap-3">
+        <button class="btn" @click="refreshFlow">刷新</button>
         <span class="text-[12px] text-faint">今日下行（WAN）<span class="text-signal">{{ wan ? bytes(todayDown) : '—' }}</span> ｜ 今日上行（WAN）<span class="text-info">{{ wan ? bytes(todayUp) : '—' }}</span></span>
       </div>
       <div class="card p-5">
-        <div class="flex items-center justify-between">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="label">今日流量（24 小时）</div>
           <div class="flex items-center gap-4 text-[11px] text-faint">
             <span class="inline-flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-info"></span>上行</span>
             <span class="inline-flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-signal"></span>下行</span>
+            <span>点击柱子看该时段各终端流量</span>
           </div>
         </div>
-        <div v-if="flowHours" class="mt-4 flex items-end gap-1 h-[150px]">
-          <div v-for="(v, h) in flowHours.up" :key="h" class="flex-1 flex flex-col justify-end gap-[1px]" :title="h + ':00'">
-            <div class="bg-info/80 rounded-t-[2px]" :style="{ height: Math.max(1, ((flowHours.up[h] || 0) / flowHours.maxHour) * 120) + 'px' }"></div>
-            <div class="bg-signal/80 rounded-b-[2px]" :style="{ height: Math.max(1, ((flowHours.down[h] || 0) / flowHours.maxHour) * 120) + 'px' }"></div>
+        <template v-if="flowHours">
+          <div class="h-5 mt-3 text-[11px] text-signal truncate" :title="flowHoverHour !== null ? flowHourLine(flowHoverHour) : ''">
+            <template v-if="flowHoverHour !== null">{{ flowHourLine(flowHoverHour) }}</template>
+            <template v-else-if="flowHasHour">已选 {{ flowSelLabel }} · 再点一次取消</template>
           </div>
-        </div>
-        <div v-if="flowHours" class="flex justify-between text-[10px] text-faint mt-2">
-          <span>0:00</span><span>6:00</span><span>12:00</span><span>18:00</span><span>23:00</span>
+          <div class="mt-1 flex items-end gap-1 h-[150px]">
+            <button v-for="(v, h) in flowHours.up" :key="h" type="button"
+              class="flex-1 h-full flex flex-col justify-end gap-[1px] rounded-t-[3px] outline-none transition-colors"
+              :class="[flowHasHour && flowSel && flowSel.hour === h ? 'bg-primary/15 ring-1 ring-primary' : 'hover:bg-raised/70', (flowHours.up[h] || 0) + (flowHours.down[h] || 0) === 0 ? 'opacity-50' : '']"
+              :title="hourTip(h)"
+              @mouseenter="flowHoverHour = h" @mouseleave="flowHoverHour = null"
+              @click="pickFlowHour(h)">
+              <div class="bg-info/80 rounded-t-[2px]" :style="{ height: Math.max(1, ((flowHours.up[h] || 0) / flowHours.maxHour) * 120) + 'px' }"></div>
+              <div class="bg-signal/80 rounded-b-[2px]" :style="{ height: Math.max(1, ((flowHours.down[h] || 0) / flowHours.maxHour) * 120) + 'px' }"></div>
+            </button>
+          </div>
+          <div class="flex justify-between text-[10px] text-faint mt-2">
+            <span>0:00</span><span>6:00</span><span>12:00</span><span>18:00</span><span>23:00</span>
+          </div>
+        </template>
+        <div v-else class="mt-4 text-[12px] text-faint">加载中…</div>
+      </div>
+
+      <div v-if="flowSel" class="card p-4">
+        <div class="flex flex-wrap items-center gap-x-5 gap-y-1 text-[12px]">
+          <span class="tag">当前选中：{{ flowSelLabel }}</span>
+          <span class="text-faint">WAN 合计 <b class="text-ink">{{ bytes(flowWanSel.total) }}</b></span>
+          <span class="text-faint">上行 <b class="text-info">{{ bytes(flowWanSel.tx) }}</b></span>
+          <span class="text-faint">下行 <b class="text-signal">{{ bytes(flowWanSel.rx) }}</b></span>
+          <span class="text-faint">终端合计 <b class="text-ink">{{ bytes(flowSumSel) }}</b></span>
+          <span class="text-faint">未归属 <b class="text-danger">{{ bytes(flowUnaccounted) }}</b></span>
+          <span class="text-faint">有流量终端 <b class="text-ink">{{ flowActiveCount }}</b> / {{ flowRows.length }} 台</span>
+          <button class="btn h-7 px-2 text-[11px]" @click="resetFlowSel">回到今日全天</button>
         </div>
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-[300px_1fr] gap-4">
         <div class="card p-5">
           <div class="label mb-4">近 7 天用量</div>
-          <div v-if="flowDays" class="flex items-end gap-2 h-[140px]">
-            <div v-for="d in flowDays.list" :key="d.day" class="flex-1 flex flex-col items-center justify-end gap-2">
+          <div v-if="flowDays" class="flex items-end gap-2 h-[165px]">
+            <button v-for="d in flowDays.list" :key="d.day" type="button"
+              class="flex-1 h-full flex flex-col items-center justify-end gap-1.5 rounded-md outline-none transition-colors"
+              :class="[flowDayActive === d.day ? 'ring-1 ring-primary bg-primary/10' : 'hover:bg-raised/70']"
+              :title="dayTip(d)" @click="pickFlowDay(d.day)">
+              <span class="text-[10px] text-faint">{{ shortBytes(d.total) }}</span>
               <div class="w-full bg-signal/70 rounded-t-[3px]" :style="{ height: Math.max(2, (d.total / flowDays.max) * 110) + 'px' }"></div>
               <span class="text-[10px] text-faint">{{ d.day.slice(5) }}</span>
-            </div>
+            </button>
           </div>
+          <div v-else class="text-[12px] text-faint">加载中…</div>
+          <div class="text-[10px] text-faint mt-2">柱顶为当天 WAN 总流量，点击柱子查看该天各终端流量（再点一次取消）</div>
         </div>
         <div class="card overflow-hidden">
-          <table class="w-full">
-            <thead><tr><th class="th">终端</th><th class="th">今日</th><th class="th">近 7 天</th><th class="th">日均</th><th class="th">高峰</th></tr></thead>
-            <tbody>
-              <tr v-for="d in (flowAgg ? flowAgg.devices.slice(0, 12) : [])" :key="d.ip" class="hover:bg-raised/60">
-                <td class="td">{{ deviceName(d.ip) }}</td>
-                <td class="td">{{ bytes(d.today) }}</td>
-                <td class="td text-muted">{{ bytes(d.week) }}</td>
-                <td class="td text-muted">{{ bytes(d.week / 7) }}</td>
-                <td class="td text-signal">{{ d.peak !== null ? pad(d.peak) + ':00' : '—' }}</td>
-              </tr>
-              <tr v-if="!flowAgg"><td class="td text-faint" colspan="5">加载中…</td></tr>
-            </tbody>
-          </table>
+          <div class="p-4 flex flex-wrap items-center gap-2 border-b border-line">
+            <span class="card-title">终端流量明细</span>
+            <span class="tag">当前时段：{{ flowSelLabel }}</span>
+            <span v-if="flowLoading" class="text-[11px] text-faint">加载中…</span>
+            <span v-if="flowErr" class="text-[11px] text-danger">{{ flowErr }}</span>
+            <span class="flex-1"></span>
+            <input v-model="flowQ" class="input w-[190px] text-[12px]" placeholder="搜索终端名 / IP / MAC" />
+            <select v-model="flowFilter.now" class="input text-[12px]" title="按当天流量筛选">
+              <option v-for="o in FLOW_FILTER_OPTS.now" :key="o[0]" :value="o[0]">{{ flowNowCol }}：{{ o[1] }}</option>
+            </select>
+            <select v-model="flowFilter.week" class="input text-[12px]" title="按最近 7 天筛选">
+              <option v-for="o in FLOW_FILTER_OPTS.week" :key="o[0]" :value="o[0]">近7天：{{ o[1] }}</option>
+            </select>
+            <select v-model="flowFilter.avg" class="input text-[12px]" title="按日均筛选">
+              <option v-for="o in FLOW_FILTER_OPTS.avg" :key="o[0]" :value="o[0]">日均：{{ o[1] }}</option>
+            </select>
+            <select v-model="flowFilter.peak" class="input text-[12px]" title="按高峰期时段筛选">
+              <option v-for="o in FLOW_FILTER_OPTS.peak" :key="o[0]" :value="o[0]">高峰：{{ o[1] }}</option>
+            </select>
+            <select v-model="flowSort" class="input text-[12px]" title="排序方式">
+              <option v-for="o in FLOW_SORT_OPTS" :key="o[0]" :value="o[0]">{{ o[1] }}</option>
+            </select>
+            <button v-if="flowFilterActive" class="btn h-8 px-2 text-[11px]" @click="clearFlowFilters">清除筛选</button>
+          </div>
+          <div class="hidden md:block">
+            <table class="w-full">
+              <thead>
+                <tr>
+                  <th class="th"><button type="button" class="inline-flex items-center gap-1 hover:text-ink" @click="toggleFlowSort('name')">终端 {{ flowSortArrow('name') }}</button></th>
+                  <th class="th"><button type="button" class="inline-flex items-center gap-1 hover:text-ink" @click="toggleFlowSort('now')">{{ flowNowCol }} {{ flowSortArrow('now') }}</button></th>
+                  <th v-if="flowHasHour" class="th"><button type="button" class="inline-flex items-center gap-1 hover:text-ink" @click="toggleFlowSort('sel')">{{ pad(flowSel.hour) }}:00 流量 {{ flowSortArrow('sel') }}</button></th>
+                  <th class="th"><button type="button" class="inline-flex items-center gap-1 hover:text-ink" @click="toggleFlowSort('week')">最近 7 天 {{ flowSortArrow('week') }}</button></th>
+                  <th class="th"><button type="button" class="inline-flex items-center gap-1 hover:text-ink" @click="toggleFlowSort('avg')">日均 {{ flowSortArrow('avg') }}</button></th>
+                  <th class="th"><button type="button" class="inline-flex items-center gap-1 hover:text-ink" @click="toggleFlowSort('peak')">高峰期时段 {{ flowSortArrow('peak') }}</button></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="r in flowSorted" :key="r.ip" class="hover:bg-raised/60">
+                  <td class="td">
+                    <div class="text-ink">{{ r.title }}</div>
+                    <div class="text-[10px] text-faint">{{ r.ip }}<template v-if="r.mac"> · {{ r.mac }}</template></div>
+                  </td>
+                  <td class="td">{{ r.now > 0 ? bytes(r.now) : '—' }}</td>
+                  <td v-if="flowHasHour" class="td" :class="r.sel > 0 ? 'text-signal' : 'text-faint'">{{ r.sel > 0 ? bytes(r.sel) : '—' }}</td>
+                  <td class="td text-muted">{{ r.week > 0 ? bytes(r.week) : '—' }}</td>
+                  <td class="td text-muted">{{ r.avg > 0 ? bytes(r.avg) : '—' }}</td>
+                  <td class="td text-signal">{{ r.peak !== null ? pad(r.peak) + ':00' : '—' }}</td>
+                </tr>
+                <tr v-if="!flowSorted.length">
+                  <td class="td text-faint" :colspan="flowHasHour ? 6 : 5">{{ flowErr ? '加载失败：' + flowErr : (flowDetail ? (flowFilterActive ? '没有符合筛选条件的终端' : '没有终端流量数据') : '加载中…') }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="md:hidden p-3 space-y-2">
+            <div v-for="r in flowSorted" :key="r.ip" class="card p-3">
+              <div class="flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-ink text-[13px] truncate">{{ r.title }}</div>
+                  <div class="text-[10px] text-faint truncate">{{ r.ip }}<template v-if="r.mac"> · {{ r.mac }}</template></div>
+                </div>
+                <div class="text-signal text-[12px]">{{ r.peak !== null ? '高峰 ' + pad(r.peak) + ':00' : '' }}</div>
+              </div>
+              <div class="mt-2 grid grid-cols-2 gap-1 text-[11px] text-muted">
+                <div>{{ flowNowCol }}：{{ r.now > 0 ? bytes(r.now) : '—' }}</div>
+                <div v-if="flowHasHour">该时段：{{ r.sel > 0 ? bytes(r.sel) : '—' }}</div>
+                <div>近 7 天：{{ r.week > 0 ? bytes(r.week) : '—' }}</div>
+                <div>日均：{{ r.avg > 0 ? bytes(r.avg) : '—' }}</div>
+              </div>
+            </div>
+            <div v-if="!flowSorted.length" class="text-[12px] text-faint text-center py-6">{{ flowErr ? '加载失败：' + flowErr : (flowDetail ? (flowFilterActive ? '没有符合筛选条件的终端' : '没有终端流量数据') : '加载中…') }}</div>
+          </div>
+          <div class="px-4 py-2 text-[10px] text-faint border-t border-line">
+            共 {{ flowSorted.length }} / {{ flowRows.length }} 台（按最近 7 天数据计算日均与高峰期；「{{ flowNowCol }}」为 {{ flowIsTodaySel ? '今日' : flowSelDay }} 的流量；未归属 = WAN 合计 − 各终端合计）
+          </div>
         </div>
       </div>
     </template>

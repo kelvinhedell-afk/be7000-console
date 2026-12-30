@@ -1,0 +1,34 @@
+#!/bin/sh
+# GET /cgi-bin/flowdetail?day=YYYY-MM-DD&hour=0..23&range=7&k=<token>
+# 行为管理「流量统计」下钻数据：WAN 与逐终端按天/小时明细（只读）。
+printf 'Access-Control-Allow-Origin: *\r\n'
+printf 'Access-Control-Allow-Headers: Authorization, Content-Type\r\n'
+printf 'Access-Control-Allow-Methods: GET, OPTIONS\r\n'
+printf 'Access-Control-Max-Age: 600\r\n'
+if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
+  printf 'Content-Type: text/plain\r\n'
+  printf 'Content-Length: 0\r\n'
+  printf '\r\n'
+  exit 0
+fi
+printf 'Content-Type: application/json\r\n'
+printf 'Cache-Control: no-store\r\n'
+. /data/monitor/cgi-auth.sh
+tok=$(cgi_token)
+if ! cgi_auth_valid "$tok"; then
+  printf 'Status: 401 Unauthorized\r\n\r\n'
+  printf '{"ok":false,"code":401,"msg":"unauthorized"}'
+  exit 0
+fi
+printf '\r\n'
+qparam() { printf '%s' "$QUERY_STRING" | sed -n "s/.*$1=\([^&]*\).*/\1/p"; }
+day=$(qparam day)
+hour=$(qparam hour)
+rng=$(qparam range)
+case "$day" in *[!0-9-]*|"") day="" ;; esac
+case "$hour" in *[!0-9]*) hour="" ;; esac
+if [ -n "$hour" ]; then [ "$hour" -gt 23 ] && hour=""; fi
+case "$rng" in ""|*[!0-9]*) rng=7 ;; esac
+[ "$rng" -lt 1 ] && rng=1
+[ "$rng" -gt 7 ] && rng=7
+exec lua /data/monitor/flowdetail.lua "$day" "$hour" "$rng"

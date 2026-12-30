@@ -5,6 +5,7 @@ D=/data/monitor
 S=$D/wan_state
 H=$D/wan_hours
 L=$D/wan_daily
+WH=$D/wan_hourly.tsv
 IFACE=$(ip route show default 2>/dev/null | awk '{print $5; exit}')
 [ -z "$IFACE" ] && IFACE=eth3
 normalize() {
@@ -35,7 +36,15 @@ if [ -f "$H" ]; then
   hrx=$(sed -n 2p "$H")
   htx=$(sed -n 3p "$H")
 fi
-if [ "$hday" != "$day" ]; then hrx=""; htx=""; fi
+if [ "$hday" != "$day" ]; then
+  # 跨天：把上一天 24 小时分布（rx 24 值 + tx 24 值）追加到 wan_hourly.tsv，
+  # 供流量统计按天查看小时明细（wan_hours 每天被覆盖，只保当天）。
+  if [ -n "$hday" ]; then
+    echo "$hday $(normalize "$hrx") $(normalize "$htx")" >> "$WH"
+    tail -n 30 "$WH" > "$WH.tmp" && mv "$WH.tmp" "$WH"
+  fi
+  hrx=""; htx=""
+fi
 hrx=$(normalize "$hrx")
 htx=$(normalize "$htx")
 if [ -n "$lrx" ]; then

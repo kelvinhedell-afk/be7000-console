@@ -45,12 +45,10 @@ case "$limit" in ''|*[!0-9]*) limit=8 ;; esac
 
 # 统计全部卡片（apps + custom + @app 服务卡 svc_* 全部算进去）
 count_stats() {
-  total=0; have=0
-  for aid in $(sh "$MON/icon_ids.sh"); do
-    total=$((total + 1))
-    sz=$(wc -c < "$ICONS/$aid.png" 2>/dev/null || echo 0)
-    [ "$sz" -gt 40 ] && have=$((have + 1))
-  done
+  # 别逐个 wc：3900+ 次 fork 要 14 秒，会把自检的 15 秒超时吃满（2026-12-31 实测）
+  total=$(sh "$MON/icon_ids.sh" | wc -l)
+  have=$(ls -l "$ICONS"/*.png 2>/dev/null | awk '$5 > 40' | wc -l)
+  [ "$have" -gt "$total" ] && have=$total
 }
 count_stats
 

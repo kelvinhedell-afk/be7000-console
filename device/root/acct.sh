@@ -1,8 +1,18 @@
 #!/bin/sh
 ACC=/data/monitor/acct
 LOCK=/tmp/acct.lock
-if ! mkdir "$LOCK" 2>/dev/null; then exit 0; fi
-trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+if ! mkdir "$LOCK" 2>/dev/null; then
+  # 锁持有者被强杀时会留下目录（/tmp 只有重启才清），旧写法会永久卡死 acct：
+  # 超过 120s 视为残留，清掉重抢。
+  lt=$(date -r "$LOCK" +%s 2>/dev/null || echo 0)
+  nw=$(date +%s)
+  if [ "$lt" -gt 0 ] && [ $((nw - lt)) -gt 120 ]; then
+    rmdir "$LOCK" 2>/dev/null
+    mkdir "$LOCK" 2>/dev/null || exit 0
+  else
+    exit 0
+  fi
+fi
 mkdir -p "$ACC"
 DAY=$(date +%Y-%m-%d)
 HOUR=$(date +%H)
@@ -41,11 +51,25 @@ if [ -s "$LAST" ] && [ -s "$CUR" ]; then
       # 直接丢弃会让整段流量凭空消失。
       if (du < 0) du = a[2]
       if (dd < 0) dd = a[3]
-      if (du > 0 || dd > 0) printf "%s\t%s\t%s\t%d\t%d\n", d, h, a[1], du, dd
+      # %.0f：BusyBox awk 的 %d 是 32 位，增量超过 2 GB 会被夹到 2147483647
+      if (du > 0 || dd > 0) printf "%s\t%s\t%s\t%.0f\t%.0f\n", d, h, a[1], du, dd
     }
   }' >> "$FLOW"
 fi
 cp "$CUR" "$LAST" 2>/dev/null
+
+# IP → MAC 当日映射（流量统计下钻按终端显示；租约/邻居表快照，去重追加）
+M2I=/tmp/ctmon/mac2ip.tsv
+if [ -s "$M2I" ]; then
+  awk '{ mac=toupper($1); ip=$2; if (ip != "" && mac != "" && mac != "00:00:00:00:00:00") print ip "\t" mac }' "$M2I" > /tmp/ipmac.new.$$
+  if [ -f "$ACC/ipmac-$DAY.tsv" ]; then
+    cat "$ACC/ipmac-$DAY.tsv" /tmp/ipmac.new.$$ | sort -u > /tmp/ipmac.merge.$$
+  else
+    sort -u /tmp/ipmac.new.$$ > /tmp/ipmac.merge.$$
+  fi
+  if [ -s /tmp/ipmac.merge.$$ ]; then cp /tmp/ipmac.merge.$$ "$ACC/ipmac-$DAY.tsv"; fi
+  rm -f /tmp/ipmac.new.$$ /tmp/ipmac.merge.$$
+fi
 
 if [ ! -f "$BASE" ] && [ -s "$CUR" ]; then
   for f in $(ls "$ACC"/base-*.tsv 2>/dev/null); do
@@ -74,4 +98,6 @@ prune_keep() {
 }
 prune_keep 'flow-*.tsv' 14
 prune_keep 'hist-*.tsv' 30
+prune_keep 'ipmac-*.tsv' 30
+rmdir "$LOCK" 2>/dev/null
 exit 0
