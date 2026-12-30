@@ -33,7 +33,9 @@ if [ ! -f "$ACC/.src-ct" ]; then
   : > "$ACC/.src-ct"
 fi
 if [ -x /data/monitor/ctmon.sh ]; then
-  /data/monitor/ctmon.sh 2>/dev/null
+  # ctmon 是常驻进程：必须后台起，前台调用会把 acct 卡死并占住 /tmp/acct.lock
+  # （2026-12-30 曾因此导致 06:55 之后 17 小时没有任何 flow/hist）
+  ( /data/monitor/ctmon.sh >/dev/null 2>&1 & )
 fi
 TOT=/tmp/ctmon/tot.tsv
 if [ -s "$TOT" ]; then
@@ -77,7 +79,7 @@ if [ ! -f "$BASE" ] && [ -s "$CUR" ]; then
     d=$(echo "$f" | sed 's|.*/base-||; s|\.tsv||')
     awk -v bf="$f" -v cf="$CUR" 'BEGIN {
       while ((getline l < bf) > 0) { split(l, a, "\t"); bu[a[1]] = a[2]; bd[a[1]] = a[3] }
-      while ((getline l < cf) > 0) { split(l, a, "\t"); printf "%s\t%d\t%d\n", a[1], a[2] - bu[a[1]], a[3] - bd[a[1]] }
+      while ((getline l < cf) > 0) { split(l, a, "\t"); printf "%s\t%.0f\t%.0f\n", a[1], a[2] - bu[a[1]], a[3] - bd[a[1]] }
     }' > "$ACC/hist-$d.tsv"
     rm -f "$f"
   done

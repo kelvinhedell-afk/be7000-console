@@ -15,14 +15,14 @@ cleanup() { rm -f "$U" "$D" "$SN" "$RT" "$BASE.tmp.$$"; rmdir "$LOCK" 2>/dev/nul
 trap cleanup EXIT
 # 计数源：ctmon.sh 的 /tmp/ctmon/tot.tsv（conntrack 字节累计，ip up down）。
 # 不用 iptables XQ 链：小米固件硬件加速会卸载已建立流，XQ 只数到慢路径首包。
-awk -F'\t' '{ u[$1] += $2 } END { for (ip in u) printf "%s\t%d\n", ip, u[ip] }' /tmp/ctmon/tot.tsv 2>/dev/null > "$U"
-awk -F'\t' '{ d[$1] += $3 } END { for (ip in d) printf "%s\t%d\n", ip, d[ip] }' /tmp/ctmon/tot.tsv 2>/dev/null > "$D"
+awk -F'\t' '{ u[$1] += $2 } END { for (ip in u) printf "%s\t%.0f\n", ip, u[ip] }' /tmp/ctmon/tot.tsv 2>/dev/null > "$U"
+awk -F'\t' '{ d[$1] += $3 } END { for (ip in d) printf "%s\t%.0f\n", ip, d[ip] }' /tmp/ctmon/tot.tsv 2>/dev/null > "$D"
 if [ ! -s "$BASE" ]; then
   awk -v uf="$U" -v df="$D" 'BEGIN {
     while ((getline l < uf) > 0) { split(l, a, "\t"); u[a[1]] = a[2] }
     while ((getline l < df) > 0) { split(l, a, "\t"); d[a[1]] = a[2] }
-    for (ip in u) printf "%s\t%d\t%d\n", ip, u[ip], (ip in d ? d[ip] : 0)
-    for (ip in d) if (!(ip in u)) printf "%s\t0\t%d\n", ip, d[ip]
+    for (ip in u) printf "%s\t%.0f\t%.0f\n", ip, u[ip], (ip in d ? d[ip] : 0)
+    for (ip in d) if (!(ip in u)) printf "%s\t0\t%.0f\n", ip, d[ip]
   }' > "$BASE.tmp.$$" && mv -f "$BASE.tmp.$$" "$BASE"
 fi
 touch "$S"
@@ -33,7 +33,7 @@ BEGIN {
   while ((getline l < sfile) > 0) { split(l, a, "\t"); if (a[1] ~ /^[0-9]+$/) { ots = a[1]; ou[a[2]] = a[3]; od[a[2]] = a[4] } }
   while ((getline l < bfile) > 0) { split(l, a, "\t"); bu[a[1]] = a[2]; bd[a[1]] = a[3] }
   dt = now - ots
-  if (dt < 3 || dt > 3600) { dt = 0 }
+  if (dt < 1 || dt > 60) { dt = 0 }
 }
 FILENAME ~ /\.u$/ { u[$1] = $2; ips[$1] = 1; next }
 FILENAME ~ /\.d$/ { d[$1] = $2; ips[$1] = 1; next }
@@ -52,8 +52,8 @@ END {
     td = cd - ((ip in bd) ? bd[ip] : 0)
     if (tu < 0) { tu = cu }
     if (td < 0) { td = cd }
-    printf "%s\t%d\t%d\t%d\t%d\n", ip, ru, rd, tu, td > rfile
-    printf "%d\t%s\t%d\t%d\n", now, ip, cu, cd > nsf
+    printf "%s\t%.0f\t%.0f\t%.0f\t%.0f\n", ip, ru, rd, tu, td > rfile
+    printf "%d\t%s\t%.0f\t%.0f\n", now, ip, cu, cd > nsf
   }
 }' "$U" "$D" && {
   mv -f "$SN" "$S" 2>/dev/null

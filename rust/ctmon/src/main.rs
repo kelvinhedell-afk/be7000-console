@@ -10,7 +10,8 @@
 //!   /tmp/ctmon/v6mac.tsv   ipv6<space>mac
 //!   /data/monitor/acct/ct_tot.tsv  每 20 轮检查点
 //!
-//! 单实例：读 /tmp/ctmon/ctmon.pid，若 /proc/<pid> 存在则直接退出（等价 shell 的 kill -0）。
+//! 单实例：以 O_EXCL 原子创建 /tmp/ctmon/ctmon.pid；已存在时看 /proc/<pid> 是否还活着，
+//! 活着就退出，死了就删掉重试（旧写法「先读后写」不是原子的，开机时两个实例会同时通过检查）。
 
 use std::collections::HashMap;
 use std::fs;
@@ -24,7 +25,12 @@ const T: &str = "/tmp/ctmon";
 struct PidGuard(String);
 impl Drop for PidGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        // 只在 pid 文件仍指向自己时才删，避免误删后来者的锁
+        if let Ok(s) = fs::read_to_string(&self.0) {
+            if s.trim().parse::<u32>().ok() == Some(std::process::id()) {
+                let _ = fs::remove_file(&self.0);
+            }
+        }
     }
 }
 
@@ -393,14 +399,33 @@ fn main() {
     let _ = fs::create_dir_all(&tdir);
     let _ = fs::create_dir_all(&acc);
     let pidf = format!("{}/ctmon.pid", tdir);
-    if let Ok(s) = fs::read_to_string(&pidf) {
-        if let Ok(p) = s.trim().parse::<u32>() {
-            if p > 0 && std::path::Path::new(&format!("/proc/{}", p)).exists() {
-                return;
+    // 原子单实例：O_EXCL 创建锁文件。已存在则确认持有者是否还活着（死了就删掉重试）。
+    let mut acquired = false;
+    for _ in 0..5 {
+        match fs::OpenOptions::new().write(true).create_new(true).open(&pidf) {
+            Ok(mut f) => {
+                use std::io::Write;
+                let _ = write!(f, "{}\n", std::process::id());
+                acquired = true;
+                break;
             }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let alive = fs::read_to_string(&pidf)
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+                    .map(|p| p > 0 && std::path::Path::new(&format!("/proc/{}", p)).exists())
+                    .unwrap_or(false);
+                if alive {
+                    return;
+                }
+                let _ = fs::remove_file(&pidf);
+            }
+            Err(_) => break,
         }
     }
-    let _ = fs::write(&pidf, format!("{}\n", std::process::id()));
+    if !acquired {
+        return;
+    }
     let _guard = PidGuard(pidf);
 
     let totf = format!("{}/tot.tsv", tdir);
@@ -435,6 +460,6 @@ fn main() {
                 let _ = fs::rename(&tmp, &check);
             }
         }
-        thread::sleep(Duration::from_secs(3));
+        thread::sleep(Duration::from_secs(2));
     }
 }

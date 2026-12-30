@@ -110,7 +110,7 @@ while :; do
       }
     }
     if (ip == "") next
-    printf "%s\t%d\t%d\n", key, up, dn > prevout
+  printf "%s\t%.0f\t%.0f\n", key, up, dn > prevout
     if (base) next
     du = up - (key in pU ? pU[key] : up)
     dd = dn - (key in pD ? pD[key] : dn)
@@ -119,7 +119,7 @@ while :; do
     if (du > 0 || dd > 0) { tU[ip] += du; tD[ip] += dd }
   }
   END {
-    for (k in tU) printf "%s\t%d\t%d\n", k, tU[k], tD[k] > totout
+  for (k in tU) printf "%s\t%.0f\t%.0f\n", k, tU[k], tD[k] > totout
   }
   ' /proc/net/nf_conntrack
 

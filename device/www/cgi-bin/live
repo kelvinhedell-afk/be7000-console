@@ -94,7 +94,7 @@ BEGIN {
   }
   printf "}\n"
   print "TS\t" tick > "/tmp/xq_live.state.tmp"
-  for (ip in ORDER) { printf "%s\t%d\t%d\n", ip, CU[ip] + 0, CD[ip] + 0 > "/tmp/xq_live.state.tmp" }
+  for (ip in ORDER) { printf "%s\t%.0f\t%.0f\n", ip, CU[ip] + 0, CD[ip] + 0 > "/tmp/xq_live.state.tmp" }
   close("/tmp/xq_live.state.tmp")
   system("mv /tmp/xq_live.state.tmp /tmp/xq_live.state")
 }'

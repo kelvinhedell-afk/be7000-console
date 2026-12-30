@@ -424,6 +424,14 @@ AdGuard 每次 querylog 请求固定约 15 jiffies（~0.15 s 单核，limit=1 �
 - `/cgi-bin/activity?ip=192.168.31.238` 能查出刚才的记录；`ip=192.168.31.86` 出现 iPhone 的 `device-config.pcms.apple.com` 等；`ip6map.tsv` 新增 7 条 fe80 → IPv4 映射；
 - `selftest.sh` 57/57（100%）。
 
+## 15 今日流量偏小 / 未归属 / 终端实时（2026-12-31）
+
+- **BusyBox awk 的 `%d` 是 32 位**：累计字节超过 2 GB 就被夹成 `2147483647`。受影响的写入点全改 `%.0f`：`rate.sh`（base / rate / sample）、`ctmon.sh`（shell 回退）、`acct.sh`（hist）、`clients`（JSON 的 today/rate/total）、`flow`、`live`。`sample.tsv` 被夹断会让速率恒 0，`base` 被夹断会让今日流量从 2GB 处回算错乱。
+- **今日流量口径**：`flow-<天>.tsv` 明细（00:00 起每小时累计）+ 实时尾量（`tot − last`）；`clients` 与 `flowdetail` 一致。`base-<天>.tsv` 由 `rate.sh` 在跨天后首次运行时自建（= 当时 `tot`），若被夹断必须重建：`base[ip] = last[ip] − flow[ip]`（负值取 0）。
+- **两个 ctmon 竞态**：cron 的 `ctmon.sh` 与 `acct.sh` 里的调用各起一个（pid 文件检查非原子、退出时无条件删 pid 文件）。`rust/ctmon` 改为 `OpenOptions::create_new(true)` 原子锁，遇锁读 `/proc/<pid>` 判活；`acct.sh` 改后台 `( ctmon.sh & )`。发生重复时日志/流量会翻倍或丢账。
+- **「未归属」的构成**：`WAN 今日总量 − 终端今日合计`，= 路由器自身流量（Clash 等）+ 采集缺口。2026-12-31 约 1.2 GB 的缺口来自 ①00:00–00:49 `flow-2026-12-31.tsv` 被补账污染后清除重置（丢失）、②12-30 06:55–24:00 `acct.sh` 锁死（hist 缺）、③12-29 及以前是旧 XQ 计数口径；02:00 之后新流量的误差在几十 MB 级。页面 tooltip 已注明。
+- **终端实时 2 秒刷新**：看板（board）打开时每 2 秒拉一次 `clients`（`document.hidden` 时不拉），`rate.sh` 采样窗口放宽到 1–60 s（小于 1 s 或超过 60 s 记 0）。6 列（终端 / IP / 上行 / 下行 / 今日流量 / 状态）均支持点表头升降序，搜索框按终端名/IP/MAC 过滤，状态下拉 all/online/offline/blocked。
+
 ## 14 行为管理 → 流量统计下钻（2026-12-31）
 
 ### 14.1 页面（`Behavior.vue` 的 `flow` 页签）

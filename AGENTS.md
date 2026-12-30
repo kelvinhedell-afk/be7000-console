@@ -191,6 +191,8 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 | 「网站访问」终端下拉多出 IPv6 幽灵终端 / 同一手机被拆成 IPv4+IPv6 两个终端 | 手机同时用 IPv4 和每几小时更换的 IPv6 隐私地址；`ip -6 neigh` 只认 `lladdr` 才找得到 MAC，邻居表里 IPv6 变 FAILED 时 `visit_collect` 的 `normClient` 拿不到 MAC 就直接把 IPv6 当独立终端写进 sessions | `visit_collect.lua` 学习并持久化 `/data/monitor/visits/ip6map.tsv`（`ip6→IPv4`，30 天），`visit_sites.lua`/`visit_sessions.lua` 输出前统一映射（历史 IPv6 行也归并）；邻居表查不到时手工加一行 `ip6<TAB>IPv4<TAB>epoch` 即可 |
 | 规则添加里的应用选项只有 200 个 / 特征库新加的 APP 在规则里看不到 | `Behavior.vue` 的规则页写死 `apps.filter(...).slice(0, 200)`；且 `loadApps()` 只在 `apps` 为空时调用，新导入的特征不刷新 | 改为全量 `apps` + 搜索 + 默认前 300 个 + 「显示全部」按钮（`user_` 新增/导入排最前），进入规则 tab 时强制 `loadApps()`；与特征库同源，见 `docs/VISITS.md §10.5` |
 | 重新打开面板首屏 5~8 秒才有数据 / 切左侧模块也卡 | 前端 `queue.js` 全局串行队列（首屏 10+ 个 CGI 串行）；离页页面定时器不清理、后台标签页也在轮询；`fav` CGI 前台等网络（最坏 10~30 s）占满 uhttpd `-n 16` 脚本槽位，连累全站；`sitename` 40 个并发小 CGI | `queue.js` 并发 4；`App.vue` 页面改 `defineAsyncComponent`、后台/隐藏停止轮询；各页 `onDeactivated` 清理定时器；`fav` 改后台抓取立即返回 404（`FAV_BG=1`）；`sitename?list=a,b` 批量只读。见 `docs/VISITS.md §11` |
+| 今日流量偏小 / 速率恒 0 / 累加值出现 `2147483647` | BusyBox awk 的 `%d` 是 32 位，超过 2 GB 的字节数被夹断；`rate.sh` 用它写 base/sample，`clients`/`flow`/`live`/`acct`/`ctmon.sh` 也都有 `%d` | 字节数一律 `%.0f`；今日 = flow 明细 + `tot − last`；base 夹断后按 `last − flow` 重建；见 `docs/VISITS.md §15` |
+| ctmon 死掉/双开，acct 卡住一小时以上 | `ctmon.sh` 的 pid 检查非原子且退出无条件删 pid；`acct.sh` 前台调常驻的 `ctmon.sh` | Rust 用 `OpenOptions::create_new(true)` 原子锁 + `/proc/<pid>` 判活、只在 pid 文件内容等于自身时删；`acct.sh` 后台起 ctmon；锁 >120s 过期 |
 
 ---
 

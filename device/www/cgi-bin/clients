@@ -162,7 +162,7 @@ if [ "$action" = "history" ]; then
   first=1
   for f in $(ls -t "$ACC"/hist-*.tsv 2>/dev/null | head -7); do
     d=$(echo "$f" | sed 's|.*/hist-||; s|\.tsv||')
-    s=$(awk '{u+=$2; d+=$3} END {printf "%d\t%d", u, d}' "$f")
+    s=$(awk '{u+=$2; d+=$3} END {printf "%.0f\t%.0f", u, d}' "$f")
     if [ $first -eq 1 ]; then first=0; else printf ','; fi
     printf '{"date":"%s","up":%s,"down":%s}' "$d" "$(printf '%s' "$s" | cut -f1)" "$(printf '%s' "$s" | cut -f2)"
   done
@@ -284,7 +284,7 @@ awk -v bf="$BLOCKFILE" -v rf="$REMARKFILE" -v rtf="$REMARK_TSV" -v pf="$POLICYFI
       if (ldn == 0 && (ip in sd)) ldn = sd[ip]
       if (ltag == "" && ((ip in sflag) && (lup > 0 || ldn > 0))) ltag = "smart"
       cn = (ip in conns ? conns[ip] : 0)
-      printf "{\"ip\":\"%s\",\"mac\":\"%s\",\"host\":\"%s\",\"remark\":\"%s\",\"online\":%s,\"blocked\":%s,\"policy\":\"%s\",\"today_up\":%d,\"today_down\":%d,\"rate_up\":%d,\"rate_down\":%d,\"total_up\":%d,\"total_down\":%d,\"model\":\"%s\",\"pname\":\"%s\",\"pcat\":\"%s\",\"pbrand\":\"%s\",\"ppid\":\"%s\",\"dicon\":\"%s\",\"conns\":%d,\"limit_up\":%d,\"limit_down\":%d,\"limit_tag\":\"%s\"}", jesc(ip), jesc(M[ip]), jesc(host), jesc(ru), ((mac in mac_online) ? "true" : "false"), (ip in blocked ? "true" : "false"), jesc(ptxt), sum_tu[mac], sum_td[mac], sum_ru[mac], sum_rd[mac], sum_tu_all[mac], sum_td_all[mac], jesc((mac in v6model ? v6model[mac] : "")), jesc((mac in v6name ? v6name[mac] : "")), jesc((mac in v6cat ? v6cat[mac] : "")), jesc((mac in v6brand ? v6brand[mac] : "")), jesc((mac in v6pid ? v6pid[mac] : "")), jesc((mac in v6model ? v6model[mac] : "")), cn, lup, ldn, ltag
+      printf "{\"ip\":\"%s\",\"mac\":\"%s\",\"host\":\"%s\",\"remark\":\"%s\",\"online\":%s,\"blocked\":%s,\"policy\":\"%s\",\"today_up\":%.0f,\"today_down\":%.0f,\"rate_up\":%.0f,\"rate_down\":%.0f,\"total_up\":%.0f,\"total_down\":%.0f,\"model\":\"%s\",\"pname\":\"%s\",\"pcat\":\"%s\",\"pbrand\":\"%s\",\"ppid\":\"%s\",\"dicon\":\"%s\",\"conns\":%d,\"limit_up\":%d,\"limit_down\":%d,\"limit_tag\":\"%s\"}", jesc(ip), jesc(M[ip]), jesc(host), jesc(ru), ((mac in mac_online) ? "true" : "false"), (ip in blocked ? "true" : "false"), jesc(ptxt), sum_tu[mac], sum_td[mac], sum_ru[mac], sum_rd[mac], sum_tu_all[mac], sum_td_all[mac], jesc((mac in v6model ? v6model[mac] : "")), jesc((mac in v6name ? v6name[mac] : "")), jesc((mac in v6cat ? v6cat[mac] : "")), jesc((mac in v6brand ? v6brand[mac] : "")), jesc((mac in v6pid ? v6pid[mac] : "")), jesc((mac in v6model ? v6model[mac] : "")), cn, lup, ldn, ltag
     }
     printf "]"
   }' /tmp/dhcp.leases /proc/net/arp

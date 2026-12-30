@@ -1115,7 +1115,59 @@ const maxTop = computed(() => Math.max(1, ...top8.value.map(c => (c.today_up || 
 const deviceSum = computed(() => clients.value.reduce((s, c) => s + (c.today_up || 0) + (c.today_down || 0), 0))
 // WAN 总量与终端侧统计的差额（路由器自身、IPTV、未匹配流量）
 const unaccounted = computed(() => (wan.value ? Math.max(0, todayDown.value + todayUp.value - deviceSum.value) : 0))
-const liveTable = computed(() => clients.value.slice().sort((a, b) => (b.rate_up + b.rate_down) - (a.rate_up + a.rate_down)).slice(0, 12))
+// 终端实时表：筛选（名称/IP/MAC + 状态）与点表头升/降序排序
+const liveQ = ref('')
+const liveState = ref('all')
+const liveSort = ref('rate:desc')
+function ipNum(ip) {
+  const p = String(ip || '').split('.').map(x => Number(x) || 0)
+  let n = 0
+  for (let i = 0; i < 4; i++) n = n * 256 + (p[i] || 0)
+  return n
+}
+function liveVal(c, key) {
+  if (key === 'name') return name(c)
+  if (key === 'ip') return ipNum(c.ip)
+  if (key === 'up') return Number(c.rate_up) || 0
+  if (key === 'down') return Number(c.rate_down) || 0
+  if (key === 'today') return (Number(c.today_up) || 0) + (Number(c.today_down) || 0)
+  if (key === 'state') return c.blocked ? 1 : (c.online ? 0 : 2)
+  return 0
+}
+function toggleLiveSort(key) {
+  const [k, d] = liveSort.value.split(':')
+  if (k === key) liveSort.value = key + ':' + (d === 'desc' ? 'asc' : 'desc')
+  else liveSort.value = key + (key === 'name' || key === 'ip' || key === 'state' ? ':asc' : ':desc')
+}
+function liveSortArrow(key) {
+  const [k, d] = liveSort.value.split(':')
+  return k === key ? (d === 'desc' ? ' ↓' : ' ↑') : ''
+}
+const liveFiltered = computed(() => {
+  const q = liveQ.value.trim().toLowerCase()
+  return clients.value.filter(c => {
+    if (liveState.value === 'online' && !c.online) return false
+    if (liveState.value === 'offline' && c.online) return false
+    if (liveState.value === 'blocked' && !c.blocked) return false
+    if (q) {
+      const hay = (name(c) + ' ' + (c.ip || '') + ' ' + (c.mac || '')).toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
+})
+const liveTable = computed(() => {
+  const [key, dir] = liveSort.value.split(':')
+  const arr = liveFiltered.value.slice()
+  arr.sort((a, b) => {
+    const va = liveVal(a, key)
+    const vb = liveVal(b, key)
+    let r = (typeof va === 'string') ? va.localeCompare(String(vb), 'zh-CN') : (va - vb)
+    if (r !== 0) return dir === 'desc' ? -r : r
+    return ((Number(b.rate_up) || 0) + (Number(b.rate_down) || 0)) - ((Number(a.rate_up) || 0) + (Number(a.rate_down) || 0))
+  })
+  return arr
+})
 const anomalies = computed(() => {
   const out = []
   const ports = (conn.value && conn.value.dports || []).slice(0, 3)
@@ -1835,10 +1887,11 @@ function startTimers() {
   timers.push(setInterval(() => {
     if (document.hidden) return
     tick5 += 1
-    if (tab.value === 'devices') loadQos()
-    if (tab.value === 'devices') loadClients()
-    else if (tab.value === 'board' || tab.value === 'rules' || tab.value === 'audit' || tab.value === 'sites') { if (tick5 % 2 === 0) loadClients() }
+    if (tab.value === 'devices') { loadQos(); loadClients() }
+    else if (tab.value === 'rules' || tab.value === 'audit' || tab.value === 'sites') { if (tick5 % 2 === 0) loadClients() }
   }, 5000))
+  // 终端实时（看板）：ctmon 每 2 秒更新一次计数，前端同频拉 clients，上行/下行约 2 秒刷新一次
+  timers.push(setInterval(() => { if (!document.hidden && tab.value === 'board') loadClients() }, 2000))
   timers.push(setInterval(() => { if (!document.hidden && tab.value === 'devices') loadDeviceApps() }, 60000))
   timers.push(setInterval(() => { if (!document.hidden && tab.value === 'sites') loadSites() }, 60000))
   timers.push(setInterval(pollAudit, 5000))
@@ -1978,7 +2031,7 @@ watch(tab, v => {
           </div>
           <div v-if="unaccounted > 0" class="flex items-center gap-3 py-1.5 border-t border-line mt-1 pt-2">
             <span class="text-[11px] text-faint w-4">—</span>
-            <span class="text-[13px] text-muted w-[130px]">未归属（路由器/其他）</span>
+            <span class="text-[13px] text-muted w-[130px]" title="WAN 今日总量 − 终端今日合计：路由器自身流量，以及无法归属到终端的流量（例如历史上数据采集缺失的时段）">未归属（路由器/其他）</span>
             <div class="flex-1 h-1.5 rounded bg-raised overflow-hidden">
               <div class="h-full bg-info" :style="{ width: Math.min(100, (unaccounted / Math.max(top8[0] ? (top8[0].today_up + top8[0].today_down) : 1, unaccounted)) * 100) + '%' }"></div>
             </div>
@@ -1989,9 +2042,26 @@ watch(tab, v => {
       </div>
 
       <div class="card overflow-hidden">
-        <div class="px-5 py-4 label">终端实时</div>
+        <div class="px-5 py-4 flex flex-wrap items-center gap-2">
+          <span class="label mr-1">终端实时</span>
+          <input v-model="liveQ" class="input h-7 px-2 text-[12px] w-[190px]" placeholder="筛选：终端名 / IP / MAC" />
+          <select v-model="liveState" class="input h-7 px-2 text-[12px]" title="按状态筛选">
+            <option value="all">全部状态</option>
+            <option value="online">在线</option>
+            <option value="offline">离线</option>
+            <option value="blocked">已拉黑</option>
+          </select>
+          <span class="text-[11px] text-faint">共 {{ liveTable.length }} 台 · 每 2 秒刷新 · 点表头切换升/降序</span>
+        </div>
         <table class="w-full">
-          <thead><tr><th class="th">终端</th><th class="th">IP</th><th class="th">上行</th><th class="th">下行</th><th class="th">今日流量</th><th class="th">状态</th></tr></thead>
+          <thead><tr>
+            <th class="th cursor-pointer select-none" title="按终端名排序" @click="toggleLiveSort('name')">终端{{ liveSortArrow('name') }}</th>
+            <th class="th cursor-pointer select-none" title="按 IP 排序" @click="toggleLiveSort('ip')">IP{{ liveSortArrow('ip') }}</th>
+            <th class="th cursor-pointer select-none" title="按上行速率排序" @click="toggleLiveSort('up')">上行{{ liveSortArrow('up') }}</th>
+            <th class="th cursor-pointer select-none" title="按下行速率排序" @click="toggleLiveSort('down')">下行{{ liveSortArrow('down') }}</th>
+            <th class="th cursor-pointer select-none" title="按今日流量排序" @click="toggleLiveSort('today')">今日流量{{ liveSortArrow('today') }}</th>
+            <th class="th cursor-pointer select-none" title="按状态排序" @click="toggleLiveSort('state')">状态{{ liveSortArrow('state') }}</th>
+          </tr></thead>
           <tbody>
             <tr v-for="c in liveTable" :key="c.ip" class="hover:bg-raised/60">
               <td class="td">
@@ -2006,7 +2076,7 @@ watch(tab, v => {
               <td class="td">{{ bytes((c.today_up || 0) + (c.today_down || 0)) }}</td>
               <td class="td"><span :class="c.blocked ? 'text-danger' : (c.online ? 'text-ok' : 'text-faint')">{{ c.blocked ? '已拉黑' : (c.online ? '在线' : '离线') }}</span></td>
             </tr>
-            <tr v-if="!liveTable.length"><td class="td text-faint" colspan="6">暂无数据</td></tr>
+            <tr v-if="!liveTable.length"><td class="td text-faint" colspan="6">{{ clients.length ? '没有匹配筛选条件的终端' : '加载中…' }}</td></tr>
           </tbody>
         </table>
       </div>
@@ -2414,7 +2484,7 @@ watch(tab, v => {
           <span class="text-faint">上行 <b class="text-info">{{ bytes(flowWanSel.tx) }}</b></span>
           <span class="text-faint">下行 <b class="text-signal">{{ bytes(flowWanSel.rx) }}</b></span>
           <span class="text-faint">终端合计 <b class="text-ink">{{ bytes(flowSumSel) }}</b></span>
-          <span class="text-faint">未归属 <b class="text-danger">{{ bytes(flowUnaccounted) }}</b></span>
+          <span class="text-faint" title="WAN 合计 − 各终端合计：路由器自身流量，以及无法归属到终端的流量（例如历史上数据采集缺失的时段）">未归属 <b class="text-danger">{{ bytes(flowUnaccounted) }}</b></span>
           <span class="text-faint">有流量终端 <b class="text-ink">{{ flowActiveCount }}</b> / {{ flowRows.length }} 台</span>
           <button class="btn h-7 px-2 text-[11px]" @click="resetFlowSel">回到今日全天</button>
         </div>
@@ -2510,7 +2580,7 @@ watch(tab, v => {
             <div v-if="!flowSorted.length" class="text-[12px] text-faint text-center py-6">{{ flowErr ? '加载失败：' + flowErr : (flowDetail ? (flowFilterActive ? '没有符合筛选条件的终端' : '没有终端流量数据') : '加载中…') }}</div>
           </div>
           <div class="px-4 py-2 text-[10px] text-faint border-t border-line">
-            共 {{ flowSorted.length }} / {{ flowRows.length }} 台（按最近 7 天数据计算日均与高峰期；「{{ flowNowCol }}」为 {{ flowIsTodaySel ? '今日' : flowSelDay }} 的流量；未归属 = WAN 合计 − 各终端合计）
+            共 {{ flowSorted.length }} / {{ flowRows.length }} 台（按最近 7 天数据计算日均与高峰期；「{{ flowNowCol }}」为 {{ flowIsTodaySel ? '今日' : flowSelDay }} 的流量；未归属 = WAN 合计 − 各终端合计，含路由器自身流量与数据缺失时段的流量）
           </div>
         </div>
       </div>
