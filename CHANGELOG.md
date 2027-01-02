@@ -13,6 +13,8 @@
 
 ### 文档与工程
 
+- **README 重写为「功能 + 飞牛应用」介绍**：顶部统计与「一句话让 AI 自动部署」更新（15 条定时任务、22 张真机截图、可选的飞牛应用部署）；新增「功能一览（能做什么）」与自研模块详解第 11–16 节（终端管控与行为详情、网站访问与上网记录、特征库与识别引擎、Rust 加速模块、飞牛 NAS 应用、给 AI 的部署说明书）；快速开始新增「方式四：飞牛 NAS（fnOS）应用」；定时任务表补齐 15 条；已知限制补充飞牛应用限制；全部截图在 v1.2.0 上线前重拍（新增终端 / 流量统计 / 上网记录 / 网站访问 / 特征库 / 规则添加 / 终端详情 / 飞牛桌面 / 飞牛 App 共 9 张，合计 22 张）。
+- **让 AI 自动部署时主动询问飞牛应用**：`AGENTS.md` 新增「阶段 6 · 【可选】飞牛 NAS（fnOS）应用」——阶段 5 交付后主动问人类是否连同飞牛应用一起部署，明确同意才构建/安装 fpk，不确认则跳过；`llms.txt` 同步 57 项自检、22 张截图、16 个自研模块与阶段 6。
 - **fnOS 应用包本地留存 + 随 Release 自动发布**：新增 `tools/build-fnos.ps1`——校验 `fnos/manifest` 版本与 `VERSION` 一致，可选重建前端并同步 `device/v2` 与 `fnos/app/docker/html`，把 `fnos/` 传到 NAS 跑 `fnpack build --nosign`，取回 `release/fnos/be7000console-<版本>-nosign.fpk`（打印大小 / MD5 / SHA256，远端临时目录自动清理）。`tools/release.ps1` 新增 `-SkipFnos` / `-FnosFpk` / `-NasHost` / `-NasUser` / `-Key`：发版默认先出包，删同名旧资产后上传到 `uploads.github.com`，并按 `fnos/RELEASE_SECTION.md` 模板在 Release 正文末尾追加 fnOS 下载段；所有 GitHub API 调用加重试（直连/路由器代理交替）。`.gitignore` 新增 `release/`、`*.fpk`；已给 v1.2.0 Release 补挂 `be7000console-1.2.0-nosign.fpk` 并更新正文。`docs/FNOS.md`（§3.1、§3.5）、`docs/RELEASE.md`、`AGENTS.md` 同步。
 
 ## [1.2.0] - 2027-01-03

@@ -28,6 +28,7 @@
 阶段 3  部署          ── install.sh --dry-run → install.sh
 阶段 4  验收          ── selftest 57 项 + 5 个页面能打开
 阶段 5  交付           ── 给人类一份"装了什么/怎么用/怎么退"的说明
+阶段 6  飞牛应用       ── 【可选】主动问人类：要不要把控制台也装成飞牛 NAS 应用？
 ```
 
 ### 阶段 0 · 探测（不需要任何权限）
@@ -104,7 +105,7 @@ sh install.sh
 sh install.sh --with-ssh-persist
 ```
 
-`install.sh` 做 7 件事：探测架构与磁盘 → 找 U 盘/网段/面板目录 → 备份原 crontab 到内存做去重 → 用 `tar` 管道部署 `device/{root,www,v2}` → 替换 `@USB@`/`@LAN@`/`@ADMIN_PASS@` 占位符 → 生成 `.selftest_auth`/`links.tsv`/`nas.conf`/`notify.conf` → 启 Docker 相关服务 + 写 12 条 cron + 自检。
+`install.sh` 做 7 件事：探测架构与磁盘 → 找 U 盘/网段/面板目录 → 备份原 crontab 到内存做去重 → 用 `tar` 管道部署 `device/{root,www,v2}` → 替换 `@USB@`/`@LAN@`/`@ADMIN_PASS@` 占位符 → 生成 `.selftest_auth`/`links.tsv`/`nas.conf`/`notify.conf` → 启 Docker 相关服务 + 写 15 条 cron + 自检。
 
 ### 阶段 4 · 验收
 
@@ -127,6 +128,28 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 - 想改 NAS 备份：编辑 /data/monitor/nas.conf 三行
 - 想全部拆掉：sh uninstall.sh
 ```
+
+**交付后必须问一句**（阶段 6 的入口）：「家里有没有飞牛 NAS（fnOS）？要不要把控制台也装成飞牛应用，在飞牛桌面和手机飞牛 App 里打开？」—— 人类没明确说要，就到此为止，不要自己上手装。
+
+---
+
+## 阶段 6 · 【可选】飞牛 NAS（fnOS）应用
+
+**只有人类明确同意后才做。** 它不影响路由器端；不装时路由器端一切照旧。
+
+前提：人类有一台可用的飞牛 NAS（fnOS，本仓库只在 **x86_64 + fnOS 1.2.1202** 上验证过），浏览器能打开飞牛 `http://NAS_IP:5666`，且能通过 SSH 或飞牛网页终端操作。先按 [docs/FNOS.md](docs/FNOS.md) 确认环境，再按下面走：
+
+1. **构建 fpk**（可在有 PowerShell 的电脑上做，脚本会自动在 NAS 上打包并取回）：
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File tools/build-fnos.ps1
+   # 产物：release/fnos/be7000console-<VERSION>-nosign.fpk
+   ```
+   已有 Release 附件时可以直接下载 `be7000console-<VERSION>-nosign.fpk`，不必重新构建；NAS 上没装 `fnpack` 时 `build-fnos.ps1` 会尝试安装。
+2. **安装**：飞牛网页 → 应用中心 → 手动安装 → 选 fpk。安装向导填路由器 IP 与 9001（HTTP）/ 9002（CGI）端口，默认 `192.168.31.1` 即可。
+3. **验收**：飞牛桌面出现「BE7000 控制台」入口并能打开概览；浏览器访问 `http://NAS_IP:5666/app/be7000console/` 或手机飞牛 App（≥ 1.36.0）的 WebUI 入口，打开行为管理 / 工具 → 系统自检，确认 57 项仍为 100%、图标正常。
+4. **交付**：告诉人类入口在哪、设置里怎么改路由器 IP/端口、怎么卸载；文档见 [docs/FNOS.md](docs/FNOS.md)。
+
+**红线**：不把 fpk 或构建产物提交进仓库（`release/` 已在 `.gitignore`）；不改路由器端任何配置；不替人类安装/登录他的飞牛账号；飞牛应用未签名只能手动安装，别尝试上架官方应用中心。
 
 ---
 
