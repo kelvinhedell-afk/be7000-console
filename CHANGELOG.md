@@ -11,6 +11,26 @@
 
 （下一次改动写在这里，发版时移入对应版本段。）
 
+## [1.2.0] - 2027-01-03
+
+### 新增
+
+- **飞牛 NAS（fnOS）应用**：新增 `fnos/` 标准 fnOS 应用包（Docker 应用 + 统一网关，appname `be7000console`）。装好后飞牛桌面出现「BE7000 控制台」入口（仅管理员可见），点击在桌面窗口中打开整套控制台；飞牛 App（≥1.36.0）里也作为 WebUI 容器入口出现。容器用 `nginx:1.27-alpine`，在 `app.sock`（`$TRIM_APPDEST/app.sock`）上按 `/app/be7000console` 前缀转发到路由器 `:9001`（API / legacy）与 `:9002`（CGI、图标、zash、静态），保留 query（`?k=&t=&tk=`）、Authorization、请求体和 900 s 长超时；安装向导可配 `router_ip` / `router_http_port` / `router_cgi_port`，应用设置里改完自动重写 `config.js`/`nginx.conf` 并重启容器。递增 900 s 大超时适配备份上传/下载。
+- **前端运行时地址配置**：新增 `webui/src/runtime.js`；nginx 生成的 `config.js` 设置 `window.__BE_CONFIG__ = { base: '/app/be7000console', routerHost }`。`api.js`、`cgi.js`、`apps.js`、`links.js`、`runtime.js` 与概览/行为管理/Clash/Compose/容器/自检/备份页改为运行时拼地址：网关模式全部同源前缀（再无跨源 CORS），没有 `config.js` 的路由器直连保持原行为。
+- **工具**：`tools/make-fnos-icon.py`（生成 64/256 图标到 `fnos/`）；`tools/build.sh` 构建后同时同步 `fnos/app/docker/html`。
+
+### 文档
+
+- 新增 [`docs/FNOS.md`](docs/FNOS.md)：原理与数据流、前置条件、构建/安装（CLI 与命令行）、配置、真机验证记录、故障排查、官方上架说明与风险；README、AGENTS.md、llms.txt 增加 fnOS 入口。
+
+### 验证
+
+- fnOS 1.2.1202（x86_64）真机：`fnpack build --nosign` → `appcenter-cli install-fpk` 安装并运行（容器 `be7000console-web`）；经统一网关 + headless Chrome 实测 10 个模块全部有数据、网站访问 136 张图标 0 破图、Zashboard 经网关加载成功、390×844 移动视口无横向溢出、未登录飞牛会话被网关 `invalid token` 拦截。
+
+### 限制
+
+- 手机飞牛 App 需 ≥1.36.0（WebUI 容器）；应用只做转发，状态仍在路由器上；ShellClash 的 Zashboard 面板取数走路由器 `9999`，外网访问时不可用（其余模块可用）；官方应用中心上架未进行（需开发者账号、平台签名证书与平台审核，纯入口类应用有被拒风险）。
+
 ## [1.1.8] - 2026-12-31
 
 ### 修复

@@ -1,0 +1,33 @@
+#!/bin/bash
+# BE7000 Console（fnOS 应用）生命周期脚本
+# start/stop 只是占位：Docker 容器由应用中心管理；start 前把运行时配置写好。
+CONTAINER_NAME=be7000console-web
+. "$(dirname "$0")/beconfig.sh" || exit 1
+
+is_running () {
+    docker inspect "$CONTAINER_NAME" 2>/dev/null | grep -q '"Status": "running"'
+}
+
+case "$1" in
+    start)
+        if ! be_write_config; then
+            echo "BE7000 Console: 生成运行时配置失败（$TRIM_PKGVAR）" > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null
+            exit 1
+        fi
+        echo "BE7000 Console: 配置已生成（router_ip=${router_ip:-192.168.31.1}）"
+        exit 0
+        ;;
+    stop)
+        exit 0
+        ;;
+    status)
+        if is_running; then
+            exit 0
+        fi
+        exit 3
+        ;;
+    *)
+        echo "BE7000 Console: 未知动作 $1" > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null
+        exit 1
+        ;;
+esac

@@ -1,0 +1,17 @@
+services:
+  web:
+    image: nginx:1.27-alpine
+    container_name: be7000console-web
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c", "umask 000; exec /docker-entrypoint.sh \"$@\"", "sh"]
+    command: ["nginx", "-g", "daemon off;"]
+    environment:
+      TZ: "${TRIM_SYS_TIMEZONE:-Asia/Shanghai}"
+    volumes:
+      # 统一网关 Socket 必须落在宿主机的 ${TRIM_APPDEST}/app.sock（即容器内 /app/target/app.sock）
+      - "${TRIM_APPDEST}:/app/target:rw"
+      # 前端静态文件（fnpack 打包时已放进 docker/html）
+      - "${TRIM_APPDEST}/docker/html:/app/html:ro"
+      # cmd/main 生成的 config.js 与 nginx.conf
+      - "${TRIM_PKGVAR}:/app/data:ro"
+      - "${TRIM_PKGVAR}/nginx.conf:/etc/nginx/conf.d/default.conf:ro"

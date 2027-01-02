@@ -1,7 +1,7 @@
 // 容器入口链接：自动端口 + 手工配置（服务端 links.tsv）
 import { CGI_BASE, withToken } from './cgi'
+import { routerHost, routerPortUrl } from './runtime'
 
-const HOST = location.hostname
 const API = CGI_BASE + '/links'
 
 async function requestLinkApi(url) {
@@ -38,7 +38,7 @@ export function portLinks(c) {
     if (!p.PublicPort || (p.Type && p.Type !== 'tcp')) continue
     if (seen.has(p.PublicPort)) continue
     seen.add(p.PublicPort)
-    out.push({ url: 'http://' + HOST + ':' + p.PublicPort + '/', label: ':' + p.PublicPort })
+    out.push({ url: routerPortUrl(p.PublicPort), label: ':' + p.PublicPort })
   }
   return out
 }
@@ -60,4 +60,4 @@ export function linksFor(c, map) {
   })
 }
 
-export function hostUrl() { return 'http://' + HOST }
+export function hostUrl() { return 'http://' + routerHost() }

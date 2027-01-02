@@ -3,7 +3,6 @@ import { ref, computed, onMounted, onActivated, onDeactivated, onUnmounted } fro
 
 import { CGI_BASE as CGI, cgiFetch, cgiJson, cgiToken, withToken } from '../../cgi'
 
-const HOST = location.hostname
 const token = cgiToken
 
 async function call(path, opts) {

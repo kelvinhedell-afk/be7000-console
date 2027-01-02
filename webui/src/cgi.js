@@ -8,8 +8,8 @@
 // 现在：令牌走 ?k=，且不发任何非安全列表头（不用 Authorization、不用 cache:'no-store'），
 // 请求变成 simple request，不产生 OPTIONS；缓存用 ?t= 时间戳击穿。
 
-const HOST = location.hostname
-export const CGI_BASE = 'http://' + HOST + ':9002/cgi-bin'
+import { cgiBase } from './runtime'
+export const CGI_BASE = cgiBase()
 export const cgiToken = () => localStorage.getItem('sd_token') || ''
 
 export function cgiUrl(path, extra) {

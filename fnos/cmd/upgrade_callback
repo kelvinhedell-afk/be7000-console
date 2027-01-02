@@ -1,0 +1,5 @@
+#!/bin/bash
+# 升级后重新生成一次运行时配置，兼容旧版本留下的变量
+. "$(dirname "$0")/beconfig.sh" || exit 1
+be_write_config || true
+exit 0

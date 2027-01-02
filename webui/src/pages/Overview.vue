@@ -3,9 +3,9 @@ import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } fro
 import { enqueue } from '../queue'
 import { buildAppIndex, appOfHost, appOfVisitRow, isBackground, etld, favUrl, fmtBytes, loadAppCache, loadAppCacheTs, saveAppCache } from '../apps'
 import { cgiJson } from '../cgi'
+import { assetUrl } from '../runtime'
 
-const HOST = location.hostname
-const ICON = 'http://' + HOST + ':9002/icons/'
+const ICON = assetUrl('/icons/')
 const iconErr = ref({})
 function iconUrlOf(a) {
   const iid = (a && a.iconId) || (a && a.icon)

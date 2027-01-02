@@ -3,8 +3,8 @@ import { ref, computed, onMounted } from 'vue'
 import { api } from '../api'
 import { fetchLinks, linksFor, saveLink } from '../links'
 import { CGI_BASE, withToken } from '../cgi'
+import { routerHost } from '../runtime'
 
-const HOST = location.hostname
 const API = CGI_BASE + '/compose'
 
 const list = ref([])
@@ -65,7 +65,7 @@ function projectLinks(name) {
 }
 async function setLink(key) {
   const cur = links.value[key] || ''
-  const url = window.prompt('设置「' + key + '」的入口地址（留空删除）', cur || 'http://' + location.hostname + ':')
+  const url = window.prompt('设置「' + key + '」的入口地址（留空删除）', cur || 'http://' + routerHost() + ':')
   if (url === null) return
   if (!url.trim()) { links.value = { ...links.value }; delete links.value[key]; await saveLink(key, '') ; return }
   await saveLink(key, url.trim())

@@ -61,14 +61,15 @@ export function etld(host) {
   return l2
 }
 
+import { cgiBase } from './runtime'
+
 // 网站 favicon URL（走后端 /cgi-bin/fav 按 etld 抓取+缓存）：只给未归类域名或 site_ 网站卡做兜底，绝不给 App 卡乱配官网 favicon
 export function favUrl(host) {
   const h = String(host || '').toLowerCase().replace(/\.$/, '')
   if (!h || h.indexOf('.') < 0 || h.indexOf(':') >= 0 || /[^a-z0-9.-]/.test(h)) return ''
   if (/^[0-9.]+$/.test(h)) return '' // 纯 IP 不抓 favicon
-  const hname = (typeof location !== 'undefined' && location.hostname) ? location.hostname : '192.168.31.1'
   // 统一按主域（etld）请求：同站子域共用一张图标与一份缓存，cap=etld 让后端直接命中 / 落盘 etld 缓存
-  return 'http://' + hname + ':9002/cgi-bin/fav?d=' + encodeURIComponent(etld(h))
+  return cgiBase() + '/fav?d=' + encodeURIComponent(etld(h))
 }
 
 function cleanDom(d) {

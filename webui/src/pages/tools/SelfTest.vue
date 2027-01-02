@@ -2,9 +2,9 @@
 import { ref, computed, onActivated } from 'vue'
 
 import { CGI_BASE as CGI, cgiJson } from '../../cgi'
+import { routerHost } from '../../runtime'
 
-const HOST = location.hostname
-const legacy = 'http://' + HOST + ':9001/legacy/'
+const legacy = 'http://' + routerHost() + ':9001/legacy/'
 
 const latest = ref(null)
 const runs = ref([])

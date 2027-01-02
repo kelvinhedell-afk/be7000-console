@@ -204,6 +204,7 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 | 你想做的事 | 读这个 |
 | --- | --- |
 | 开 SSH / 持久化 / 回滚 | [docs/SSH.md](docs/SSH.md) |
+| 在飞牛 NAS（fnOS）上装成应用：桌面入口 + 飞牛 App、统一网关、fnpack 打包/安装 | [docs/FNOS.md](docs/FNOS.md) |
 | 部署细节 / 手动装 / 占位符机制 | [docs/DEPLOY.md](docs/DEPLOY.md) |
 | 备份与恢复的 5 种入口 | [docs/BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md) |
 | 自检 57 项都查什么 | [docs/SELFTEST.md](docs/SELFTEST.md) |

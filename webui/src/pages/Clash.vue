@@ -1,8 +1,9 @@
 <script setup>
 import { ref, onMounted, onUnmounted } from 'vue'
+import { routerHost, zashPageUrl } from '../runtime'
 
-const host = location.hostname
-const src = 'http://' + host + ':9002/zash/index.html#/setup?hostname=' + host + '&port=9999&secret='
+const host = routerHost()
+const src = zashPageUrl() + '#/setup?hostname=' + host + '&port=9999&secret='
 const loaded = ref(false)
 const failed = ref(false)
 const key = ref(0)

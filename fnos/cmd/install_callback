@@ -1,0 +1,8 @@
+#!/bin/bash
+# 安装完成后的回调：写出 config.js 与 nginx.conf（首次启动前 Docker 就要挂载它们）
+. "$(dirname "$0")/beconfig.sh" || exit 1
+be_write_config || {
+    echo "BE7000 Console: 安装回调生成配置失败" > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null
+    exit 1
+}
+exit 0

@@ -1,6 +1,7 @@
 import { reactive } from 'vue'
+import { API_BASE } from './runtime'
 
-const BASE = '/api'
+const BASE = API_BASE
 export const state = reactive({ token: localStorage.getItem('sd_token') || '', lastOk: 0, lastErr: '' })
 
 export function setToken(t) {

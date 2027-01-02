@@ -3,9 +3,9 @@ import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watc
 import { enqueue, dropPending } from '../queue'
 import { buildAppIndex, appOfHost, appOfVisitRow, isBackground, etld, favUrl, loadAppCache, saveAppCache } from '../apps'
 import { cgiFetch, cgiJson } from '../cgi'
+import { assetUrl } from '../runtime'
 
-const HOST = location.hostname
-const ICON = 'http://' + HOST + ':9002/icons/'
+const ICON = assetUrl('/icons/')
 
 const tab = ref('board')
 const clients = ref([])
@@ -954,7 +954,7 @@ const miotItems = ref([])
 const miotTotal = ref(0)
 const miotBusy = ref(false)
 const MIOT_PAGE_SIZE = 60
-const ICONBASE = 'http://' + HOST + ':9002/'
+const ICONBASE = assetUrl('/')
 const DEVTYPES = ['手机', '电脑', '摄像头', '智能家居', '其他']
 
 const orderMap = ref({})

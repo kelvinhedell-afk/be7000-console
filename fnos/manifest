@@ -1,0 +1,15 @@
+appname               = be7000console
+version               = 1.2.0
+display_name          = BE7000 控制台
+desc                  = 把小米 BE7000 路由器的控制台搬进飞牛：容器、镜像、Clash、行为管理与备份工具。需要同局域网内已安装 BE7000 Console 的路由器。
+platform              = all
+source                = thirdparty
+maintainer            = kelvinhedell-afk
+maintainer_url        = https://github.com/kelvinhedell-afk/be7000-console
+distributor           = kelvinhedell-afk
+distributor_url       = https://github.com/kelvinhedell-afk/be7000-console
+os_min_version        = 1.1.3100
+desktop_uidir         = ui
+desktop_applaunchname = be7000console.main
+ctl_stop              = true
+disable_authorization_path = true

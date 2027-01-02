@@ -1,0 +1,10 @@
+#!/bin/bash
+# 用户在「应用设置」里改了向导值（路由器地址/端口）之后的回调：
+# 重新生成 config.js / nginx.conf，并重启 Web 容器让 nginx 生效。
+. "$(dirname "$0")/beconfig.sh" || exit 1
+be_write_config || {
+    echo "BE7000 Console: 配置回调生成配置失败" > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null
+    exit 1
+}
+docker restart be7000console-web >/dev/null 2>&1 || true
+exit 0

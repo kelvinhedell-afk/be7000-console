@@ -33,6 +33,12 @@ rm -rf "$BASE/device/v2"
 mkdir -p "$BASE/device/v2"
 cp -r dist/. "$BASE/device/v2/"
 
+echo "同步到 fnos/app/docker/html ..."
+rm -rf "$BASE/fnos/app/docker/html"
+mkdir -p "$BASE/fnos/app/docker/html"
+cp -r dist/. "$BASE/fnos/app/docker/html/"
+rm -f "$BASE/fnos/app/docker/html/config.js"
+
 echo ""
 echo "完成。产物："
 ls -l "$BASE/device/v2" "$BASE/device/v2/assets" 2>/dev/null

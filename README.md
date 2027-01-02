@@ -27,6 +27,9 @@
 >
 > 它会自己探测设备、判断要不要先开 SSH、跑 `install.sh`、用 `selftest.sh` 验收，最后给你一份「装了什么 / 怎么用 / 怎么退」的说明。
 
+> **🖥️ 飞牛 NAS（fnOS）用户**：本仓库自带 `fnos/` 应用包，可在飞牛 NAS 上把控制台变成一个**飞牛桌面入口**（桌面窗口内嵌打开）和**飞牛 App 的 WebUI 容器**入口，经统一网关 `/app/be7000console` 转发到路由器，NAS 不存数据、不占 9001/9002 端口。
+> 构建、安装、向导（路由器 IP/端口）、验证记录与限制见 **[docs/FNOS.md](docs/FNOS.md)**。
+
 ![概览](docs/screenshots/01-overview.png)
 
 ---
@@ -607,9 +610,15 @@ be7000-console/
 │   └── extra/                #   ssh_persist_init.sh（SSH 持久化）+ ssh-escape.sh（开 SSH 用）
 ├── webui/                    # 前端源码（Vue3 + Tailwind + Vite）
 │   └── src/pages/tools/      #   自检页 / 备份页
+├── fnos/                     # 飞牛 NAS（fnOS）应用包（Docker + 统一网关，fnpack 打包）
+│   ├── manifest              #   appname=be7000console，版本与 VERSION 同步
+│   ├── app/docker/           #   nginx 容器与前端产物（html/）
+│   ├── cmd/                  #   生命周期脚本（生成 config.js / nginx.conf、启停、状态）
+│   └── wizard/install|config #   安装向导：路由器 IP、9001/9002 端口
 ├── config/                   # 配置模板（*.example，不含真实凭据）
 ├── docs/
 │   ├── SSH.md                # 【第 0 步】开 SSH 两条路径 + 持久化 + 回滚
+│   ├── FNOS.md               # 在飞牛 NAS 上运行：fnOS 应用构建、安装、配置、验证与上架说明
 │   ├── DEPLOY.md             # 安装与升级
 │   ├── ARCHITECTURE.md       # 架构与设计决策
 │   ├── BACKUP_RESTORE.md     # 备份与恢复手册
@@ -619,7 +628,7 @@ be7000-console/
 │   ├── RELEASE.md            # 版本号与发版流程（CHANGELOG → tag → GitHub Release）
 │   └── screenshots/          # 真机截图
 ├── CHANGELOG.md              # 更新日志（每个版本的修复与更新，与 Releases 同步）
-└── tools/build.sh            # 前端构建 + 同步到 device/v2
+└── tools/build.sh            # 前端构建 + 同步到 device/v2 与 fnos/app/docker/html
 ```
 
 ---

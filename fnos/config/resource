@@ -1,0 +1,10 @@
+{
+  "docker-project": {
+    "projects": [
+      {
+        "name": "be7000console",
+        "path": "docker"
+      }
+    ]
+  }
+}

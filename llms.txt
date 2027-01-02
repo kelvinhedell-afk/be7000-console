@@ -21,6 +21,7 @@
 - [docs/SELFTEST.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/docs/SELFTEST.md): 55 项自检都查什么
 - [docs/TROUBLESHOOTING.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/docs/TROUBLESHOOTING.md): 排障与已知坑
 - [docs/REFERENCES.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/docs/REFERENCES.md): 每个做法的出处与引用原文
+- [docs/FNOS.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/docs/FNOS.md): 在飞牛 NAS 上运行（fnOS 应用包：桌面入口 + 飞牛 App、统一网关 `/app/be7000console`、fnpack 构建与安装）
 
 ## 关键技术事实（读文档前先知道这些）
 
@@ -35,3 +36,4 @@
 - [README.md](https://github.com/kelvinhedell-afk/be7000-console/blob/main/README.md): 完整项目说明、13 张真机截图、10 个自研模块的来龙去脉
 - [webui/](https://github.com/kelvinhedell-afk/be7000-console/tree/main/webui): 前端源码（Vue3 + Vite）
 - [device/](https://github.com/kelvinhedell-afk/be7000-console/tree/main/device): 要部署到路由器的全部脚本与 CGI
+- [fnos/](https://github.com/kelvinhedell-afk/be7000-console/tree/main/fnos): 飞牛 NAS（fnOS）应用包（Docker + 统一网关）

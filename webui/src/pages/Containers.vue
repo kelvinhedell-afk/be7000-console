@@ -2,6 +2,7 @@
 import { ref, onMounted, onActivated } from 'vue'
 import { api } from '../api'
 import { fetchLinks, linksFor, saveLink } from '../links'
+import { routerHost } from '../runtime'
 
 const list = ref([])
 const busy = ref('')
@@ -41,7 +42,7 @@ function linksOf(c) { return linksFor(c, links.value) }
 async function setLink(c) {
   const key = name(c)
   const cur = links.value[key] || ''
-  const url = window.prompt('设置「' + key + '」的入口地址', cur || 'http://' + location.hostname + ':')
+  const url = window.prompt('设置「' + key + '」的入口地址', cur || 'http://' + routerHost() + ':')
   if (url === null || !url.trim()) return
   await saveLink(key, url.trim())
   links.value = await fetchLinks()

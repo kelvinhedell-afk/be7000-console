@@ -1,0 +1,29 @@
+{
+  ".url": {
+    "be7000console.main": {
+      "title": "BE7000 控制台",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/be7000console",
+      "gatewaySocket": "app.sock",
+      "url": "/app/be7000console",
+      "allUsers": false,
+      "control": {
+        "accessPerm": "readonly"
+      },
+      "feature": {
+        "app": {
+          "navigationStyle": "default",
+          "navigationBarTextStyle": "white",
+          "navigationBarBackgroundColor": "0f1318",
+          "statusBarStyle": "default",
+          "backgroundColor": "0f1318",
+          "pageOrientation": "auto",
+          "desktopMode": "auto",
+          "hideCopyLink": false
+        }
+      }
+    }
+  }
+}
