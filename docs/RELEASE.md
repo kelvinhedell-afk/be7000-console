@@ -32,11 +32,16 @@
 
    方式 A（推荐，无需 git）：`tools/release.ps1`
    ```powershell
-   # 读取 VERSION，提取 CHANGELOG 中该版本的正文，创建 tag + Release（已存在则更新正文）
+   # 读取 VERSION，提取 CHANGELOG 中该版本的正文，创建 tag + Release（已存在则更新正文）；
+   # 同时构建并上传 fnOS 未签名安装包（Release 附件）并在正文追加下载段
    powershell -NoProfile -ExecutionPolicy Bypass -File tools\release.ps1
    # 只预览不发
    powershell -NoProfile -ExecutionPolicy Bypass -File tools\release.ps1 -DryRun
+   # 用现成的 fpk 上传，或跳过 fpk
+   powershell -NoProfile -ExecutionPolicy Bypass -File tools\release.ps1 -FnosFpk release\fnos\be7000console-1.2.0-nosign.fpk
+   powershell -NoProfile -ExecutionPolicy Bypass -File tools\release.ps1 -SkipFnos
    ```
+   fnOS 包由 `tools/build-fnos.ps1` 在 NAS 上用 `fnpack build --nosign` 生成并取回本地 `release/fnos/`（详见 [FNOS.md](FNOS.md) 第 3 节）。
 
    方式 B（有 git/gh 的机器）：
    ```sh
@@ -59,4 +64,5 @@
 - [ ] 新二进制（`device/root/bin/*`）是本次构建，且 `rust/*/target` 没进仓库
 - [ ] 自检 57/57；涉及设备脚本的改动已部署并验证
 - [ ] tag `vx.y.z` 与 Release 已创建，Release 正文 = CHANGELOG 对应段
+- [ ] `release/fnos/be7000console-<版本>-nosign.fpk` 已构建，并作为 Release 附件上传（正文末尾有 fnOS 下载段）；fnOS 相关改动必须重新出包
 - [ ] README 当前版本号已更新

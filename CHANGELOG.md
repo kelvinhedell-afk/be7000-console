@@ -11,6 +11,10 @@
 
 （下一次改动写在这里，发版时移入对应版本段。）
 
+### 文档与工程
+
+- **fnOS 应用包本地留存 + 随 Release 自动发布**：新增 `tools/build-fnos.ps1`——校验 `fnos/manifest` 版本与 `VERSION` 一致，可选重建前端并同步 `device/v2` 与 `fnos/app/docker/html`，把 `fnos/` 传到 NAS 跑 `fnpack build --nosign`，取回 `release/fnos/be7000console-<版本>-nosign.fpk`（打印大小 / MD5 / SHA256，远端临时目录自动清理）。`tools/release.ps1` 新增 `-SkipFnos` / `-FnosFpk` / `-NasHost` / `-NasUser` / `-Key`：发版默认先出包，删同名旧资产后上传到 `uploads.github.com`，并按 `fnos/RELEASE_SECTION.md` 模板在 Release 正文末尾追加 fnOS 下载段；所有 GitHub API 调用加重试（直连/路由器代理交替）。`.gitignore` 新增 `release/`、`*.fpk`；已给 v1.2.0 Release 补挂 `be7000console-1.2.0-nosign.fpk` 并更新正文。`docs/FNOS.md`（§3.1、§3.5）、`docs/RELEASE.md`、`AGENTS.md` 同步。
+
 ## [1.2.0] - 2027-01-03
 
 ### 新增

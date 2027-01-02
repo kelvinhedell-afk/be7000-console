@@ -74,15 +74,19 @@ nginx 容器 be7000console-web
 
 ## 3 构建与安装
 
-### 3.1 本机：构建前端并同步到应用包
+### 3.1 本机：一条命令出包（推荐）
 
-```sh
-# 需要 Node 18+ 与 pnpm（仓库里已有预构建产物，可跳过这步）
-sh tools/build.sh
-# 它做三件事：pnpm build → 同步 webui/dist 到 device/v2 → 同步到 fnos/app/docker/html（去掉默认 config.js）
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-fnos.ps1
+# 需要：本机有 Node（跑 webui 里的 vite）+ tar.exe + ssh/scp；NAS 可 SSH 登录且装有 fnpack
+# 可选参数：-SkipFrontend（只改了 fnOS 打包文件，不重建前端）
+#           -NasHost 192.168.31.194 -NasUser kelvinhe -Key <私钥路径>
+#           -OutDir release\fnos（默认）
 ```
 
-只改了 fnOS 打包相关文件时不需要重新构建前端。
+它做的事：校验 `fnos/manifest` 的版本与 `VERSION` 一致 → 构建前端并同步到 `device/v2` 与 `fnos/app/docker/html`（去掉默认 `config.js`）→ 打包 `fnos/` 传到 NAS → 执行 `fnos/build.sh`（`fnpack build --nosign`）→ 把 fpk 取回本地 `release\fnos\be7000console-<版本>-nosign.fpk` 并打印大小 / MD5 / SHA256；远端临时目录自动清理。
+
+只改了 fnOS 打包相关文件时加 `-SkipFrontend`，不重建前端。没有 PowerShell 时可用分步办法：本机 `sh tools/build.sh`（pnpm build → 同步 `device/v2` 与 `fnos/app/docker/html`），再执行 3.2。
 
 ### 3.2 NAS：打包（未签名，仅本机/手动安装）
 
@@ -123,6 +127,14 @@ sudo appcenter-cli status be7000console        # running
 2. 首次显示「BE7000 Console / SimpleDocker 登录」→ 用路由器面板账号 `admin` + 路由器密码登录。
 3. 直接 URL（已登录飞牛时）：`http://<NAS>:5666/app/be7000console/`。
 4. 手机：飞牛 App（≥1.36.0）→ 应用入口里找「BE7000 控制台」。
+
+### 3.5 发行物：未签名 fpk 与 GitHub Release 附件
+
+- 本地路径：`release/fnos/be7000console-<版本>-nosign.fpk`（`.gitignore` 已忽略 `release/` 与 `*.fpk`，**不进仓库**）。
+- `tools/release.ps1` 发版时**默认**：先调用 `build-fnos.ps1 -SkipFrontend` 为该版本出包 → 上传为对应 GitHub Release 的附件 `be7000console-<版本>-nosign.fpk` → 在 Release 正文末尾追加下载段（文件名、大小、MD5、安装文档链接）。
+- 只要改动了 fnOS 相关内容（`fnos/`、`webui/`、`docs/FNOS.md`），发版就按此流程走：先在本地用 `build-fnos.ps1` 重建前端并同步 `device/v2` 与 `fnos/app/docker/html` 后提交，再跑 `release.ps1` 出包并上传。
+- 复用/跳过：`-FnosFpk <路径>` 用现成包上传（不重新构建）；`-SkipFnos` 完全不处理 fpk。
+- 未签名包只用于本机 / 手动安装；官方应用中心上架另见第 7 节。
 
 ---
 

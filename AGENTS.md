@@ -226,6 +226,7 @@ curl -s http://IP:9002/cgi-bin/metrics | head -c 200         # 有 JSON
 - 前端改完要 `pnpm build`，把 `dist/index.html` 与 `dist/assets/*` **同批**部署到 `/data/monitor/v2/`，再 `docker cp` 进容器（`tools/build.sh` 有示例）。
 - 提交前跑一次自检：`sh /data/monitor/selftest.sh`，通过率必须回到 100%。
 - **每次修复/更新都要写进 `CHANGELOG.md`**（按 新增/修复/性能/文档 归类，写清现象+根因+修法）并同步到 GitHub Releases；发新版本时把 `VERSION`、`install.sh`、`webui/package.json` 一起升级，按 [docs/RELEASE.md](docs/RELEASE.md) 打 tag / 建 Release（`tools/release.ps1`）。**不要只提交代码不改更新说明与发行版本。**
+- **fnOS 相关更新必须重新出包并随 Release 上传**：改了 `fnos/`、`webui/` 或 `docs/FNOS.md`，先用 `tools/build-fnos.ps1` 构建（产物 `release/fnos/be7000console-<版本>-nosign.fpk`，已 gitignore，**不入库**），发版时 `tools/release.ps1` 会自动构建（`-SkipFrontend`）并把 fpk 作为 Release 附件上传、正文追加下载段；手工复用/跳过用 `-FnosFpk <路径>` / `-SkipFnos`。详见 [docs/FNOS.md](docs/FNOS.md) 第 3.5 节。
 
 ---
 

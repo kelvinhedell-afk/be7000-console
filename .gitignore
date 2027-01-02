@@ -8,6 +8,10 @@ rust/target/
 rust/*/target/
 *.log
 
+# fnOS 安装包（本地构建产物，随 GitHub Release 附件发布，不入库）
+release/
+*.fpk
+
 # 运行时状态（不进仓库）
 device/root/*.log
 device/root/*.state
